@@ -17,6 +17,7 @@ import (
 
 // Run with: COMFYUI_URL=http://127.0.0.1:8188 go test -tags integration -run Integration -v
 // Set COMFYUI_REQUIRED=1 to fail instead of skip when the server isn't set.
+// The cancel tests also need testdata/comfyui/noodlewok_sleep.py copied into the server's custom_nodes folder.
 
 func itClient(t *testing.T) *Client {
 	t.Helper()

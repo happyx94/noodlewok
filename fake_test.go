@@ -29,9 +29,11 @@ type fakeComfy struct {
 	sockets     map[string]*fakeSock
 	deleted     []string
 	interrupted []string
-	prompts     []map[string]json.RawMessage
-	historyFail int
-	noWS        bool
+	// dropInterrupts makes the next n interrupts do nothing.
+	dropInterrupts int
+	prompts        []map[string]json.RawMessage
+	historyFail    int
+	noWS           bool
 	// onPrompt runs (in its own goroutine) after /prompt accepted a prompt.
 	onPrompt func(f *fakeComfy, id string, sock *fakeSock)
 }
@@ -163,8 +165,16 @@ func (f *fakeComfy) interrupt(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.interrupted = append(f.interrupted, body.PromptID)
-	f.mu.Unlock()
+	if f.dropInterrupts > 0 {
+		// Like a real server that hasn't handed the prompt to its executor yet.
+		f.dropInterrupts--
+		return
+	}
+	if f.running != "" && (body.PromptID == "" || body.PromptID == f.running) {
+		f.running = ""
+	}
 }
 
 func (f *fakeComfy) historyOne(w http.ResponseWriter, r *http.Request) {

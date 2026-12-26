@@ -17,6 +17,7 @@ var (
 	connectTimeout     = 10 * time.Second
 	cleanupTimeout     = 5 * time.Second
 	cleanupSettle      = 300 * time.Millisecond
+	interruptRetry     = 500 * time.Millisecond
 	socketHistoryCheck = 10 * time.Second
 	pingInterval       = 20 * time.Second
 	transientRetries   = 3
@@ -74,7 +75,9 @@ func (c *Client) events(ctx context.Context, socketID string) (*Stream, error) {
 	}
 	s := &Stream{conn: conn, stop: make(chan struct{}), cancel: cancel}
 	go conn.pingLoop(pingInterval, s.stop)
-	s.stopCtx = context.AfterFunc(ctx, func() { s.Close() })
+	// The callback must not touch s.stopCtx: if ctx is already done it runs at once, while this line still
+	// writes the field.
+	s.stopCtx = context.AfterFunc(ctx, func() { s.closeConn() })
 	return s, nil
 }
 
@@ -112,12 +115,17 @@ var ErrStreamClosed = errors.New("noodlewok: stream closed")
 
 // Close closes the socket. It is safe to call more than once and from another goroutine than Next.
 func (s *Stream) Close() error {
+	err := s.closeConn()
+	if s.stopCtx != nil {
+		s.stopCtx()
+	}
+	return err
+}
+
+func (s *Stream) closeConn() error {
 	var err error
 	s.closeOnce.Do(func() {
 		close(s.stop)
-		if s.stopCtx != nil {
-			s.stopCtx()
-		}
 		err = s.conn.Close()
 		s.cancel()
 	})
@@ -321,6 +329,10 @@ func (c *Client) followSocket(ctx context.Context, ch <-chan Event, id string, p
 			if pid := e.PromptID(); pid != "" && pid != id {
 				continue
 			}
+			// select picks at random when both are ready, so don't hand out events after ctx ended.
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if err := onEvent(e); err != nil {
 				return err
 			}
@@ -484,7 +496,29 @@ func (c *Client) cleanUp(ctx context.Context, id string, queueUnsure bool) {
 			return nil
 		})
 		if running {
-			_ = call(func(cctx context.Context) error { return c.Interrupt(cctx, id) })
+			c.interruptUntilStopped(base, id)
+		}
+	}
+}
+
+// interruptUntilStopped interrupts the prompt and resends the interrupt while /queue still lists it as running,
+// for up to cleanupTimeout. ComfyUI lists a prompt as running a moment before its executor picks it up, and an
+// interrupt that lands in that gap is dropped.
+func (c *Client) interruptUntilStopped(base context.Context, id string) {
+	deadline := time.Now().Add(cleanupTimeout)
+	for {
+		ictx, cancel := context.WithTimeout(base, cleanupTimeout)
+		_ = c.Interrupt(ictx, id)
+		cancel()
+		if time.Now().Add(interruptRetry).After(deadline) {
+			return
+		}
+		time.Sleep(interruptRetry)
+		qctx, cancel := context.WithTimeout(base, cleanupTimeout)
+		q, err := c.Queue(qctx)
+		cancel()
+		if err != nil || !q.running(id) {
+			return
 		}
 	}
 }

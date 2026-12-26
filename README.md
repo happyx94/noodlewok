@@ -133,7 +133,7 @@ The headers go on every request, including the websocket upgrade. A path prefix 
 ## Compatibility
 
 - Go 1.23 or newer.
-- Tested in CI against ComfyUI v0.50.0 running on CPU: upload, run, websocket events, download and a rejected prompt.
+- Tested in CI against ComfyUI v0.50.0 running on CPU: upload, run, websocket events, download, a rejected prompt, and cancelling a run while it runs or waits in the queue (the prompt is interrupted or dropped, other prompts keep running).
 
 ## License
 

@@ -66,6 +66,7 @@ jobs:
       - name: Start ComfyUI
         working-directory: comfyui
         run: |
+          cp ../testdata/comfyui/noodlewok_sleep.py custom_nodes/
           nohup python main.py --cpu --listen 127.0.0.1 --port 8188 > ../comfyui.log 2>&1 &
           for i in $(seq 1 120); do
             if curl -fsS http://127.0.0.1:8188/system_stats > /dev/null; then echo "up after ${i}s"; exit 0; fi
@@ -77,13 +78,19 @@ jobs:
           COMFYUI_URL: http://127.0.0.1:8188
           COMFYUI_REQUIRED: "1"
         run: |
-          go test -tags integration -race -count=1 -v -run Integration ./... 2>&1 | tee it.log
+          go test -tags integration -race -count=1 -timeout 20m -v -run Integration ./... 2>&1 | tee it.log
           test ${PIPESTATUS[0]} -eq 0
       - name: Check the tests ran
         run: |
           grep -q -- "--- PASS: TestIntegrationUploadRunDownload" it.log
           grep -q -- "--- PASS: TestIntegrationEventsStream" it.log
           grep -q -- "--- PASS: TestIntegrationBadWorkflowRejected" it.log
+          grep -q -- "--- PASS: TestIntegrationRunCancelInterruptsRunning" it.log
+          grep -q -- "--- PASS: TestIntegrationRunOnEventErrorInterrupts" it.log
+          grep -q -- "--- PASS: TestIntegrationRunCancelWhilePending" it.log
+          grep -q -- "--- PASS: TestIntegrationRunCancelAnyTime" it.log
+          grep -q -- "--- PASS: TestIntegrationRunCancelDuringQueueRequest" it.log
+          grep -q -- "--- PASS: TestIntegrationEventsCloseOnCancel" it.log
       - name: Server log
         if: always()
         run: tail -n 200 comfyui.log || true

@@ -692,3 +692,34 @@ func TestSmallCalls(t *testing.T) {
 		t.Errorf("interrupt %s %v", lastBody, err)
 	}
 }
+
+// A server that drops the first interrupt (the prompt was listed as running before its executor took it) still
+// gets the prompt stopped.
+func TestRunCancelResendsDroppedInterrupt(t *testing.T) {
+	old := interruptRetry
+	interruptRetry = 20 * time.Millisecond
+	defer func() { interruptRetry = old }()
+	f := newFake(t)
+	f.dropInterrupts = 1
+	started := make(chan struct{})
+	f.onPrompt = func(f *fakeComfy, id string, s *fakeSock) {
+		f.start(id)
+		s.text(`{"type":"execution_start","data":{"prompt_id":"` + id + `"}}`)
+		close(started)
+	}
+	c := f.client(t)
+	w, _ := ParseWorkflow([]byte(`{"1": {"class_type": "SaveImage", "inputs": {}}}`))
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { <-started; cancel() }()
+	if _, err := c.Run(ctx, w, &RunOptions{PromptID: "mine"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("want context.Canceled, got %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.interrupted) != 2 || f.interrupted[0] != "mine" || f.interrupted[1] != "mine" {
+		t.Errorf("interrupted %v", f.interrupted)
+	}
+	if f.running != "" {
+		t.Errorf("still running %q", f.running)
+	}
+}
