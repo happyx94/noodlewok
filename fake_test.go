@@ -31,20 +31,28 @@ type fakeComfy struct {
 	interrupted []string
 	// dropInterrupts makes the next n interrupts do nothing.
 	dropInterrupts int
-	prompts        []map[string]json.RawMessage
-	historyFail    int
-	noWS           bool
+	// version is what /system_stats reports.
+	version     string
+	prompts     []map[string]json.RawMessage
+	historyFail int
+	noWS        bool
 	// onPrompt runs (in its own goroutine) after /prompt accepted a prompt.
 	onPrompt func(f *fakeComfy, id string, sock *fakeSock)
 }
 
 func newFake(t *testing.T) *fakeComfy {
-	f := &fakeComfy{t: t, history: map[string]json.RawMessage{}, sockets: map[string]*fakeSock{}}
+	f := &fakeComfy{t: t, history: map[string]json.RawMessage{}, sockets: map[string]*fakeSock{}, version: "0.50.0"}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", f.ws)
 	mux.HandleFunc("/prompt", f.prompt)
 	mux.HandleFunc("/queue", f.queue)
 	mux.HandleFunc("/interrupt", f.interrupt)
+	mux.HandleFunc("/system_stats", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		v := f.version
+		f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"system": map[string]any{"comfyui_version": v}, "devices": []any{}})
+	})
 	mux.HandleFunc("/history/", f.historyOne)
 	mux.HandleFunc("/history", f.historyAll)
 	f.srv = httptest.NewServer(mux)

@@ -16,6 +16,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -25,6 +26,10 @@ type Client struct {
 	clientID string
 	header   http.Header
 	hc       *http.Client
+
+	// targeted caches whether the server honors prompt_id on /interrupt: 0 unknown, 1 yes, 2 no.
+	targetedMu sync.Mutex
+	targeted   int
 }
 
 // Option configures a [Client].

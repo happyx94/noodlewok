@@ -694,32 +694,63 @@ func TestSmallCalls(t *testing.T) {
 }
 
 // A server that drops the first interrupt (the prompt was listed as running before its executor took it) still
-// gets the prompt stopped.
+// gets the prompt stopped. Servers too old to honor prompt_id get one interrupt only, since each resend would
+// stop whatever runs.
 func TestRunCancelResendsDroppedInterrupt(t *testing.T) {
 	old := interruptRetry
 	interruptRetry = 20 * time.Millisecond
 	defer func() { interruptRetry = old }()
-	f := newFake(t)
-	f.dropInterrupts = 1
-	started := make(chan struct{})
-	f.onPrompt = func(f *fakeComfy, id string, s *fakeSock) {
-		f.start(id)
-		s.text(`{"type":"execution_start","data":{"prompt_id":"` + id + `"}}`)
-		close(started)
+	for _, tc := range []struct {
+		version string
+		want    int
+	}{{"0.50.0", 2}, {"0.3.57", 2}, {"0.3.56", 1}, {"", 1}} {
+		t.Run(tc.version, func(t *testing.T) {
+			f := newFake(t)
+			f.version = tc.version
+			f.dropInterrupts = 1
+			f.onPrompt = func(f *fakeComfy, id string, s *fakeSock) {
+				f.start(id)
+				s.text(`{"type":"execution_start","data":{"prompt_id":"` + id + `"}}`)
+			}
+			c := f.client(t)
+			w, _ := ParseWorkflow([]byte(`{"1": {"class_type": "SaveImage", "inputs": {}}}`))
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			// Cancel from OnEvent, so the queue request has surely finished and cleanup makes one round.
+			_, err := c.Run(ctx, w, &RunOptions{PromptID: "mine", OnEvent: func(e Event) error {
+				if _, ok := e.(ExecutionStart); ok {
+					cancel()
+				}
+				return nil
+			}})
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("want context.Canceled, got %v", err)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if len(f.interrupted) != tc.want {
+				t.Fatalf("interrupted %v, want %d", f.interrupted, tc.want)
+			}
+			for _, id := range f.interrupted {
+				if id != "mine" {
+					t.Errorf("interrupted %v", f.interrupted)
+				}
+			}
+			if tc.want == 2 && f.running != "" {
+				t.Errorf("still running %q", f.running)
+			}
+		})
 	}
-	c := f.client(t)
-	w, _ := ParseWorkflow([]byte(`{"1": {"class_type": "SaveImage", "inputs": {}}}`))
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() { <-started; cancel() }()
-	if _, err := c.Run(ctx, w, &RunOptions{PromptID: "mine"}); !errors.Is(err, context.Canceled) {
-		t.Fatalf("want context.Canceled, got %v", err)
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if len(f.interrupted) != 2 || f.interrupted[0] != "mine" || f.interrupted[1] != "mine" {
-		t.Errorf("interrupted %v", f.interrupted)
-	}
-	if f.running != "" {
-		t.Errorf("still running %q", f.running)
+}
+
+func TestVersionAtLeast(t *testing.T) {
+	min := [3]int{0, 3, 57}
+	for v, want := range map[string]bool{
+		"0.3.57": true, "0.3.58": true, "0.4.0": true, "1.0": true, "v0.50.0": true, "0.3.60-rc1": true,
+		"0.3.56": false, "0.3": false, "0.2.99": false, "": false, "dev": false, "x.3.57": false,
+	} {
+		if got := versionAtLeast(v, min); got != want {
+			t.Errorf("versionAtLeast(%q) = %v", v, got)
+		}
 	}
 }

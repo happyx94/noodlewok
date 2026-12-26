@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -113,7 +115,9 @@ func (s *Stream) Next() (Event, error) {
 // ErrStreamClosed is returned by [Stream.Next] after [Stream.Close] or when the stream's context ended.
 var ErrStreamClosed = errors.New("noodlewok: stream closed")
 
-// Close closes the socket. It is safe to call more than once and from another goroutine than Next.
+// Close closes the socket. It is safe to call more than once and from another goroutine than Next. Only the
+// call that actually closed the socket returns its error; later calls, or a Close after the context already
+// closed the stream, return nil. It can block for up to about a second while it sends the close frame.
 func (s *Stream) Close() error {
 	err := s.closeConn()
 	if s.stopCtx != nil {
@@ -224,6 +228,9 @@ func (c *Client) Run(ctx context.Context, w Workflow, opts *RunOptions) (*Histor
 			return nil, err
 		}
 		for _, e := range early {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			if err := onEvent(e); err != nil {
 				return nil, err
 			}
@@ -468,7 +475,8 @@ func transient(ctx context.Context, err error) bool {
 // cleanUp takes the prompt off the queue, and interrupts it only if it's the one running. Older servers ignore
 // prompt_id on /interrupt and stop whatever runs, so a blind interrupt could hit someone else's job. It runs
 // even when ctx is already done. When the queue request may still be landing on the server, it waits a moment
-// first and checks once more afterwards.
+// first and checks once more afterwards. On servers that honor prompt_id it resends the interrupt while the
+// prompt is still listed as running; older servers get a single interrupt.
 func (c *Client) cleanUp(ctx context.Context, id string, queueUnsure bool) {
 	base := context.WithoutCancel(ctx)
 	call := func(f func(context.Context) error) error {
@@ -496,31 +504,85 @@ func (c *Client) cleanUp(ctx context.Context, id string, queueUnsure bool) {
 			return nil
 		})
 		if running {
-			c.interruptUntilStopped(base, id)
+			if c.targetedInterrupt(base) {
+				c.interruptUntilStopped(base, id)
+			} else {
+				_ = call(func(cctx context.Context) error { return c.Interrupt(cctx, id) })
+			}
 		}
 	}
 }
 
 // interruptUntilStopped interrupts the prompt and resends the interrupt while /queue still lists it as running,
-// for up to cleanupTimeout. ComfyUI lists a prompt as running a moment before its executor picks it up, and an
-// interrupt that lands in that gap is dropped.
+// for up to cleanupTimeout in total. ComfyUI lists a prompt as running a moment before its executor picks it up,
+// and an interrupt that lands in that gap is dropped. Only use it on servers that honor prompt_id.
 func (c *Client) interruptUntilStopped(base context.Context, id string) {
-	deadline := time.Now().Add(cleanupTimeout)
+	dctx, cancel := context.WithTimeout(base, cleanupTimeout)
+	defer cancel()
 	for {
-		ictx, cancel := context.WithTimeout(base, cleanupTimeout)
-		_ = c.Interrupt(ictx, id)
-		cancel()
-		if time.Now().Add(interruptRetry).After(deadline) {
+		_ = c.Interrupt(dctx, id)
+		if sleep(dctx, interruptRetry) != nil {
 			return
 		}
-		time.Sleep(interruptRetry)
-		qctx, cancel := context.WithTimeout(base, cleanupTimeout)
-		q, err := c.Queue(qctx)
-		cancel()
+		q, err := c.Queue(dctx)
 		if err != nil || !q.running(id) {
 			return
 		}
 	}
+}
+
+// targetedMinVersion is the first ComfyUI release whose /interrupt only stops the prompt named by prompt_id.
+var targetedMinVersion = [3]int{0, 3, 57}
+
+// targetedInterrupt reports whether the server honors prompt_id on /interrupt, from its version in
+// /system_stats. An unknown or unreadable version counts as no. A successful answer is cached.
+func (c *Client) targetedInterrupt(base context.Context) bool {
+	c.targetedMu.Lock()
+	defer c.targetedMu.Unlock()
+	if c.targeted != 0 {
+		return c.targeted == 1
+	}
+	ctx, cancel := context.WithTimeout(base, cleanupTimeout)
+	defer cancel()
+	st, err := c.SystemStats(ctx)
+	if err != nil {
+		return false
+	}
+	c.targeted = 2
+	if versionAtLeast(st.ComfyUIVersion, targetedMinVersion) {
+		c.targeted = 1
+	}
+	return c.targeted == 1
+}
+
+// versionAtLeast compares a "major.minor.patch" version, with an optional leading v and trailing suffix.
+func versionAtLeast(v string, min [3]int) bool {
+	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	parts := strings.SplitN(v, ".", 3)
+	if len(parts) < 2 {
+		return false
+	}
+	var got [3]int
+	for i, p := range parts {
+		end := 0
+		for end < len(p) && p[end] >= '0' && p[end] <= '9' {
+			end++
+		}
+		if end == 0 {
+			return false
+		}
+		n, err := strconv.Atoi(p[:end])
+		if err != nil {
+			return false
+		}
+		got[i] = n
+	}
+	for i := range got {
+		if got[i] != min[i] {
+			return got[i] > min[i]
+		}
+	}
+	return true
 }
 
 func sleep(ctx context.Context, d time.Duration) error {

@@ -2,7 +2,7 @@
 
 ## 0.1.1 (2026-12-26)
 
-- Cancelling a `Run` right as its prompt starts now stops it. ComfyUI lists a prompt as running a moment before it can be interrupted, so the cleanup resends the interrupt while the prompt is still listed as running, for up to 5s.
+- Cancelling a `Run` right as its prompt starts now stops it. ComfyUI lists a prompt as running a moment before it can be interrupted, so on ComfyUI 0.3.57 and newer (where `/interrupt` honors `prompt_id`) the cleanup resends the interrupt while the prompt is still listed as running, for up to 5s. Older servers still get a single interrupt.
 - Fixed a data race in `Events` (and so `Run`) when the context ended while the socket was opening.
 - `Run` no longer calls `OnEvent` for an event that arrives after the context ended.
 - CI runs new integration tests against a real ComfyUI for cancelling a run while it runs, while it waits in the queue and around the queue request, plus `DeleteFromQueue`, targeted `Interrupt` and closing `Events` on cancel.
