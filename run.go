@@ -1,0 +1,471 @@
+package noodlewok
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"sync"
+	"time"
+)
+
+var (
+	connectTimeout     = 10 * time.Second
+	cleanupTimeout     = 5 * time.Second
+	socketHistoryCheck = 10 * time.Second
+	pingInterval       = 20 * time.Second
+	transientRetries   = 3
+	retryWait          = 500 * time.Millisecond
+)
+
+// Stream is an open websocket from [Client.Events]. Call [Stream.Next] in a loop and [Stream.Close] when done.
+type Stream struct {
+	conn      *wsConn
+	stop      chan struct{}
+	cancel    context.CancelFunc
+	closeOnce sync.Once
+	stopCtx   func() bool
+}
+
+// Events opens the websocket for this client's id. The socket closes when ctx ends or [Stream.Close] is called.
+// It returns an error wrapping [ErrWebSocketUnsupported] when the server or a proxy refuses the upgrade.
+//
+// The server keeps one socket per client id: a second socket with the same id silently replaces the first,
+// which then gets no more events. Open it once per client. [Client.Run] uses its own id, so it doesn't
+// interfere. The server sends prompt events to the socket whose client id queued the prompt, so prompts queued
+// with [Client.QueuePrompt] on this client show up here.
+func (c *Client) Events(ctx context.Context) (*Stream, error) {
+	return c.events(ctx, c.clientID)
+}
+
+func (c *Client) events(ctx context.Context, socketID string) (*Stream, error) {
+	q := url.Values{}
+	q.Set("clientId", socketID)
+	u := c.url([]string{"ws"}, q)
+	// The request context lives as long as the socket: the transport may tie the upgraded connection to it.
+	// A timer bounds only the handshake.
+	sctx, cancel := context.WithCancel(ctx)
+	req, err := c.newRequest(sctx, http.MethodGet, u, nil)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	timer := time.AfterFunc(connectTimeout, cancel)
+	conn, err := dialWS(sctx, c.hc, req)
+	if !timer.Stop() && err == nil {
+		// The timer fired just as the dial finished; the socket may be dead already.
+		conn.Close()
+		cancel()
+		return nil, context.DeadlineExceeded
+	}
+	if err != nil {
+		cancel()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
+	}
+	s := &Stream{conn: conn, stop: make(chan struct{}), cancel: cancel}
+	go conn.pingLoop(pingInterval, s.stop)
+	s.stopCtx = context.AfterFunc(ctx, func() { s.Close() })
+	return s, nil
+}
+
+// Next blocks until the next event. It returns io.EOF when the server closed the socket, and an error when
+// the connection broke or the stream was closed.
+func (s *Stream) Next() (Event, error) {
+	for {
+		op, data, err := s.conn.readMessage()
+		if err != nil {
+			select {
+			case <-s.stop:
+				return nil, ErrStreamClosed
+			default:
+			}
+			if errors.Is(err, io.EOF) {
+				return nil, io.EOF
+			}
+			return nil, err
+		}
+		if op == opBinary {
+			return ParseBinaryEvent(data), nil
+		}
+		if ev := ParseTextEvent(data); ev != nil {
+			return ev, nil
+		}
+	}
+}
+
+// ErrStreamClosed is returned by [Stream.Next] after [Stream.Close] or when the stream's context ended.
+var ErrStreamClosed = errors.New("noodlewok: stream closed")
+
+// Close closes the socket. It is safe to call more than once and from another goroutine than Next.
+func (s *Stream) Close() error {
+	var err error
+	s.closeOnce.Do(func() {
+		close(s.stop)
+		if s.stopCtx != nil {
+			s.stopCtx()
+		}
+		err = s.conn.Close()
+		s.cancel()
+	})
+	return err
+}
+
+// RunOptions tune [Client.Run].
+type RunOptions struct {
+	// PromptID for the prompt; a new lowercase UUID by default.
+	PromptID string
+	// Front puts the prompt at the front of the queue.
+	Front bool
+	// ExtraData adds fields to extra_data.
+	ExtraData map[string]any
+	// PollInterval is the slowest history poll when the websocket isn't available. Default 1s.
+	PollInterval time.Duration
+	// OnEvent is called for websocket events that belong to this prompt, plus queue status and node text that
+	// carry no prompt id. It's called from the goroutine that called Run. Returning an error stops the run.
+	OnEvent func(Event) error
+}
+
+// Run queues w, waits for it to finish and returns its history entry.
+//
+// Progress comes from a websocket opened for this call only. If the socket can't connect or drops, Run polls
+// /history instead. It also checks history now and then while following the socket, so a silent socket can't
+// stall it.
+//
+// If the run ends early (ctx is done, OnEvent returned an error, a network error) the prompt is removed from the
+// queue, or interrupted if it's the one running, best effort. That cleanup can delay the return by a few
+// seconds. Single failed history or queue checks (a timeout, a 5xx from a proxy) are retried before the run
+// gives up.
+//
+// Errors to expect: *[PromptRejected], *[ExecutionFailed], *[ExecutionInterrupted], *[PromptLost], or the
+// context's error.
+func (c *Client) Run(ctx context.Context, w Workflow, opts *RunOptions) (*HistoryEntry, error) {
+	if opts == nil {
+		opts = &RunOptions{}
+	}
+	id := opts.PromptID
+	if id == "" {
+		id = newUUID()
+	}
+	poll := opts.PollInterval
+	if poll <= 0 {
+		poll = time.Second
+	}
+	onEvent := opts.OnEvent
+	if onEvent == nil {
+		onEvent = func(Event) error { return nil }
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	socketID := newUUID()
+	var events <-chan Event
+	var early []Event
+	if stream, err := c.events(ctx, socketID); err == nil {
+		defer stream.Close()
+		ch := make(chan Event, 64)
+		go func() {
+			defer close(ch)
+			for {
+				ev, err := stream.Next()
+				if err != nil {
+					return
+				}
+				select {
+				case ch <- ev:
+				case <-stream.stop:
+					return
+				}
+			}
+		}()
+		// The server registers the socket under its id before it sends the first status, so prompts queued after
+		// that reach the socket.
+		var ok bool
+		early, ok = awaitRegistered(ctx, ch)
+		if ok {
+			events = ch
+		} else {
+			stream.Close()
+		}
+	} else if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	h, err := func() (*HistoryEntry, error) {
+		if _, err := c.queuePrompt(ctx, w, &QueueOptions{PromptID: id, Front: opts.Front, ExtraData: opts.ExtraData}, socketID); err != nil {
+			return nil, err
+		}
+		for _, e := range early {
+			if err := onEvent(e); err != nil {
+				return nil, err
+			}
+		}
+		if events != nil {
+			if err := c.followSocket(ctx, events, id, poll, onEvent); err != nil {
+				return nil, err
+			}
+		}
+		return c.awaitHistory(ctx, id, poll)
+	}()
+	if err == nil {
+		return h, nil
+	}
+	if finished(err) {
+		return nil, err
+	}
+	c.cleanUp(ctx, id)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return nil, err
+}
+
+func finished(err error) bool {
+	var a *ExecutionFailed
+	var b *ExecutionInterrupted
+	var d *PromptRejected
+	var e *PromptLost
+	return errors.As(err, &a) || errors.As(err, &b) || errors.As(err, &d) || errors.As(err, &e)
+}
+
+func awaitRegistered(ctx context.Context, ch <-chan Event) ([]Event, bool) {
+	var early []Event
+	timer := time.NewTimer(connectTimeout)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return early, false
+		case <-timer.C:
+			return early, false
+		case e, ok := <-ch:
+			if !ok {
+				return early, false
+			}
+			early = append(early, e)
+			if _, isStatus := e.(Status); isStatus {
+				return early, true
+			}
+		}
+	}
+}
+
+// followSocket returns nil when the prompt finished, when history shows it done, or when the socket ended
+// without saying (the caller then polls).
+func (c *Client) followSocket(ctx context.Context, ch <-chan Event, id string, poll time.Duration, onEvent func(Event) error) error {
+	check := socketHistoryCheck
+	if poll > check {
+		check = poll
+	}
+	missing := 0
+	timer := time.NewTimer(check)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			// Quiet for a while: make sure the prompt didn't finish without us hearing, or vanish from the queue
+			// (a cleared queue sends no event for it).
+			h, err := retrying(ctx, func() (*HistoryEntry, error) { return c.HistoryFor(ctx, id) })
+			if err != nil {
+				return err
+			}
+			if h != nil {
+				if h.Completed() || h.StatusText() != "" {
+					return nil
+				}
+				missing = 0
+			} else {
+				queued, err := c.isQueued(ctx, id)
+				if err != nil {
+					return err
+				}
+				if queued {
+					missing = 0
+				} else if missing++; missing >= 2 {
+					h, err := retrying(ctx, func() (*HistoryEntry, error) { return c.HistoryFor(ctx, id) })
+					if err != nil {
+						return err
+					}
+					if h == nil {
+						return &PromptLost{PromptID: id}
+					}
+				}
+			}
+			timer.Reset(check)
+		case e, ok := <-ch:
+			if !ok {
+				return nil
+			}
+			if pid := e.PromptID(); pid != "" && pid != id {
+				continue
+			}
+			if err := onEvent(e); err != nil {
+				return err
+			}
+			switch ev := e.(type) {
+			case ExecutionSuccess:
+				return nil
+			case Executing:
+				if ev.Done && ev.Prompt == id {
+					return nil
+				}
+			case ExecutionError:
+				f := ExecutionFailed{}
+				if ev.Failure != nil {
+					f = *ev.Failure
+				}
+				f.PromptID = id
+				return &f
+			case Interrupted:
+				return &ExecutionInterrupted{PromptID: id, NodeID: ev.NodeID}
+			}
+		}
+	}
+}
+
+// awaitHistory polls until the history entry is complete. The server writes history just after it reports
+// success.
+func (c *Client) awaitHistory(ctx context.Context, id string, poll time.Duration) (*HistoryEntry, error) {
+	wait := 50 * time.Millisecond
+	missing, polls := 0, 0
+	for {
+		h, err := retrying(ctx, func() (*HistoryEntry, error) { return c.HistoryFor(ctx, id) })
+		if err != nil {
+			return nil, err
+		}
+		if h != nil && (h.Completed() || h.StatusText() != "") {
+			if h.StatusText() == "error" {
+				return nil, historyFailure(id, h)
+			}
+			return h, nil
+		}
+		// Every few polls, check the prompt is still queued. Gone from both queue and history means lost.
+		if h == nil {
+			polls++
+			if polls%5 == 0 {
+				queued, err := c.isQueued(ctx, id)
+				if err != nil {
+					return nil, err
+				}
+				if queued {
+					missing = 0
+				} else if missing++; missing >= 3 {
+					h, err := retrying(ctx, func() (*HistoryEntry, error) { return c.HistoryFor(ctx, id) })
+					if err != nil {
+						return nil, err
+					}
+					if h == nil {
+						return nil, &PromptLost{PromptID: id}
+					}
+					continue
+				}
+			}
+		}
+		if err := sleep(ctx, wait); err != nil {
+			return nil, err
+		}
+		if wait *= 2; wait > poll {
+			wait = poll
+		}
+	}
+}
+
+func (c *Client) isQueued(ctx context.Context, id string) (bool, error) {
+	q, err := retrying(ctx, func() (*QueueState, error) { return c.Queue(ctx) })
+	if err != nil {
+		return false, err
+	}
+	return q.has(id), nil
+}
+
+func historyFailure(id string, h *HistoryEntry) error {
+	for _, m := range h.Messages() {
+		switch m.Event {
+		case "execution_error":
+			return failureFrom(id, m.Data)
+		case "execution_interrupted":
+			return &ExecutionInterrupted{PromptID: id, NodeID: str(m.Data["node_id"])}
+		}
+	}
+	return &ExecutionFailed{PromptID: id}
+}
+
+// retrying retries transport errors and 5xx answers a few times, so one bad response doesn't end a long run.
+func retrying[T any](ctx context.Context, call func() (T, error)) (T, error) {
+	wait := retryWait
+	for i := 0; i < transientRetries; i++ {
+		v, err := call()
+		if err == nil || !transient(ctx, err) {
+			return v, err
+		}
+		if err := sleep(ctx, wait); err != nil {
+			var zero T
+			return zero, err
+		}
+		wait *= 2
+	}
+	return call()
+}
+
+func transient(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	var he *HTTPError
+	if errors.As(err, &he) {
+		return he.StatusCode >= 500
+	}
+	var ne net.Error
+	var ue *url.Error
+	return errors.As(err, &ne) || errors.As(err, &ue) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+// cleanUp takes the prompt off the queue, and interrupts it only if it's the one running. Older servers ignore
+// prompt_id on /interrupt and stop whatever runs, so a blind interrupt could hit someone else's job. It runs
+// even when ctx is already done.
+func (c *Client) cleanUp(ctx context.Context, id string) {
+	base := context.WithoutCancel(ctx)
+	call := func(f func(context.Context) error) error {
+		cctx, cancel := context.WithTimeout(base, cleanupTimeout)
+		defer cancel()
+		return f(cctx)
+	}
+	_ = call(func(cctx context.Context) error { return c.DeleteFromQueue(cctx, id) })
+	running := false
+	_ = call(func(cctx context.Context) error {
+		q, err := c.Queue(cctx)
+		if err != nil {
+			return err
+		}
+		for _, it := range q.Running {
+			if it.PromptID == id {
+				running = true
+			}
+		}
+		return nil
+	})
+	if running {
+		_ = call(func(cctx context.Context) error { return c.Interrupt(cctx, id) })
+	}
+}
+
+func sleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}

@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Go ${{ matrix.go }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ["1.23", "stable"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ matrix.go }}
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || (gofmt -l .; exit 1)
+      - name: vet
+        run: go vet ./... && go vet -tags integration ./...
+      - name: test
+        run: go test -race -count=1 ./...
+
+  integration:
+    name: Integration (ComfyUI v0.50.0, CPU)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      COMFYUI_REF: v0.50.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Comfy-Org/ComfyUI
+          ref: ${{ env.COMFYUI_REF }}
+          path: comfyui
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - name: Install ComfyUI (CPU torch)
+        working-directory: comfyui
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+      - name: Start ComfyUI
+        working-directory: comfyui
+        run: |
+          nohup python main.py --cpu --listen 127.0.0.1 --port 8188 > ../comfyui.log 2>&1 &
+          for i in $(seq 1 120); do
+            if curl -fsS http://127.0.0.1:8188/system_stats > /dev/null; then echo "up after ${i}s"; exit 0; fi
+            sleep 1
+          done
+          cat ../comfyui.log; exit 1
+      - name: Integration tests
+        env:
+          COMFYUI_URL: http://127.0.0.1:8188
+          COMFYUI_REQUIRED: "1"
+        run: |
+          go test -tags integration -race -count=1 -v -run Integration ./... 2>&1 | tee it.log
+          test ${PIPESTATUS[0]} -eq 0
+      - name: Check the tests ran
+        run: |
+          grep -q -- "--- PASS: TestIntegrationUploadRunDownload" it.log
+          grep -q -- "--- PASS: TestIntegrationEventsStream" it.log
+          grep -q -- "--- PASS: TestIntegrationBadWorkflowRejected" it.log
+      - name: Server log
+        if: always()
+        run: tail -n 200 comfyui.log || true

@@ -1,0 +1,140 @@
+# noodlewok
+
+[![Go Reference](https://pkg.go.dev/badge/github.com/happyx94/noodlewok.svg)](https://pkg.go.dev/github.com/happyx94/noodlewok)
+[![CI](https://github.com/happyx94/noodlewok/actions/workflows/ci.yml/badge.svg)](https://github.com/happyx94/noodlewok/actions/workflows/ci.yml)
+
+Go client for a self-hosted [ComfyUI](https://github.com/Comfy-Org/ComfyUI) server. Queue a workflow, follow its progress over the websocket, then download the outputs. Standard library only, no dependencies.
+
+Unofficial. Not affiliated with or endorsed by Comfy Org. It talks to the server API that a ComfyUI install serves on port 8188. It's the Go sibling of [noodlepot](https://github.com/happyx94/noodlepot) (Kotlin) and [noodleladle](https://github.com/happyx94/noodleladle) (Swift).
+
+```
+go get github.com/happyx94/noodlewok
+```
+
+## Run a workflow
+
+Export the workflow from ComfyUI with **Workflow > Export (API)**. The regular save format is for the editor and the server won't run it.
+
+```go
+c, err := noodlewok.New("http://127.0.0.1:8188")
+if err != nil {
+	log.Fatal(err)
+}
+
+raw, err := os.ReadFile("workflow_api.json")
+if err != nil {
+	log.Fatal(err)
+}
+w, err := noodlewok.ParseWorkflow(raw)
+if err != nil {
+	log.Fatal(err)
+}
+w = w.MustSet("6", "text", "a lighthouse at dusk, oil painting").
+	MustSet("3", "seed", 42)
+
+h, err := c.Run(ctx, w, &noodlewok.RunOptions{
+	OnEvent: func(e noodlewok.Event) error {
+		if p, ok := e.(noodlewok.Progress); ok {
+			fmt.Printf("%s: %d/%d\n", p.Node, p.Value, p.Max)
+		}
+		return nil
+	},
+})
+if err != nil {
+	log.Fatal(err)
+}
+
+for _, out := range h.FilesOfKind("images") {
+	f, err := os.Create(out.File.Filename)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if _, err := c.Download(ctx, out.File, f); err != nil {
+		log.Fatal(err)
+	}
+	f.Close()
+}
+```
+
+`Run` opens its own websocket, queues the prompt, waits for it to finish and returns the history entry. If the socket can't connect or drops, it polls `/history` instead. Errors you can check with `errors.As`:
+
+- `*PromptRejected` when validation fails, with the per-node errors
+- `*ExecutionFailed` when a node fails
+- `*ExecutionInterrupted` when the prompt is interrupted
+- `*PromptLost` if the prompt vanishes from the queue without history
+
+If the run ends early (the context is cancelled, `OnEvent` returns an error) the prompt is taken off the queue. If it's already running it gets interrupted by its prompt id, and only if it's the one running, so it never stops someone else's job. Single failed history or queue checks (a timeout, a 5xx from a proxy) are retried.
+
+Node ids are strings from the exported file. When you don't want to hard-code them, `NodesOfClass("KSampler")` and `NodesTitled("Positive")` look them up. Titles come from `_meta.title`, so renaming a node in the editor gives it a stable handle. `Set` returns a new workflow and leaves the old one alone. Numbers are kept as written, so seeds up to `math.MaxUint64` survive a round trip.
+
+## Images in
+
+```go
+ref, err := c.UploadImage(ctx, bytes.NewReader(pngData), "cat.png", nil)
+w = w.MustSet("10", "image", ref.InputPath()) // a LoadImage node
+```
+
+The server can rename the upload when a file with that name exists, so use the returned ref. `InputPath` includes the subfolder when there is one. `UploadMask` uploads a mask for an image already on the server; if that image doesn't exist the server still answers 200 but writes nothing.
+
+## Events
+
+```go
+s, err := c.Events(ctx)
+if err != nil {
+	log.Fatal(err)
+}
+defer s.Close()
+for {
+	e, err := s.Next()
+	if err != nil {
+		break // io.EOF when the server closed the socket
+	}
+	switch ev := e.(type) {
+	case noodlewok.Executing:
+		fmt.Println("running node", ev.Node)
+	case noodlewok.Preview:
+		showPreview(ev.MIMEType, ev.Data)
+	case noodlewok.ExecutionError:
+		fmt.Println(ev.Failure)
+	}
+}
+```
+
+The socket closes when `ctx` ends or you call `Close`. The server keeps one socket per client id and a second one silently takes over, so open it once per `Client`. `Run` uses a separate id and doesn't clash. The server sends prompt events to the socket whose client id queued the prompt, so prompts queued with `QueuePrompt` on the same client show up there. Messages the library doesn't model yet arrive as `Unknown` with the raw data.
+
+## Other calls
+
+| Call | Endpoint |
+| --- | --- |
+| `QueuePrompt` | `POST /prompt` |
+| `Queue`, `DeleteFromQueue`, `ClearQueue` | `/queue` |
+| `Interrupt` | `POST /interrupt` |
+| `History`, `HistoryFor`, `DeleteHistory`, `ClearHistory` | `/history` |
+| `View`, `Download`, `ViewURL` | `GET /view` |
+| `UploadImage`, `UploadMask` | `/upload/image`, `/upload/mask` |
+| `ObjectInfo`, `ObjectInfoFor` | `/object_info` |
+| `SystemStats` | `/system_stats` |
+| `ModelFolders`, `Models`, `Embeddings` | `/models`, `/embeddings` |
+| `Free` | `POST /free` |
+
+Responses that vary a lot between servers and custom nodes (`ObjectInfo`, history `Raw`, node outputs) come back as `json.RawMessage`.
+
+## Auth and proxies
+
+ComfyUI has no auth of its own. If yours sits behind a reverse proxy that needs a header, pass it:
+
+```go
+c, err := noodlewok.New("https://example.com/comfy",
+	noodlewok.WithHeader("Authorization", "Bearer "+token))
+```
+
+The headers go on every request, including the websocket upgrade. A path prefix in the base URL is kept for every call. When a redirect goes to another scheme, host or port, the client drops these headers along with `Authorization`, `Proxy-Authorization` and `Cookie`. That also holds when you pass your own `http.Client` with `WithHTTPClient`; the client is copied and your `CheckRedirect` still runs. `ViewURL` is a plain URL and doesn't carry the headers.
+
+## Compatibility
+
+- Go 1.23 or newer.
+- Tested in CI against ComfyUI v0.50.0 running on CPU: upload, run, websocket events, download and a rejected prompt.
+
+## License
+
+Apache-2.0. ComfyUI is a trademark of Comfy Org.
