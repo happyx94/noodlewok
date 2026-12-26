@@ -11,7 +11,7 @@
 //	if err != nil { ... }
 //	for _, out := range h.FilesOfKind("images") {
 //		img, _ := c.View(ctx, out.File)
-//		os.WriteFile(out.File.Filename, img, 0o644)
+//		os.WriteFile(filepath.Base(out.File.Filename), img, 0o644)
 //	}
 //
 // Unofficial; not affiliated with or endorsed by Comfy Org.

@@ -1,22 +1,23 @@
 package noodlewok
 
 import (
+	"bytes"
 	"encoding/json"
 	"sort"
 )
 
 // Server folders for [FileRef.Type].
 const (
-	Input  = "input"
-	Output = "output"
-	Temp   = "temp"
+	FolderInput  = "input"
+	FolderOutput = "output"
+	FolderTemp   = "temp"
 )
 
 // FileRef is a file on the server, as ComfyUI names it in history outputs and upload responses.
 type FileRef struct {
 	Filename  string
 	Subfolder string
-	// Type is the server folder: [Input], [Output] or [Temp].
+	// Type is the server folder: [FolderInput], [FolderOutput] or [FolderTemp].
 	Type string
 }
 
@@ -43,8 +44,8 @@ type OutputFile struct {
 // QueuedPrompt is the server's answer to a queued prompt.
 type QueuedPrompt struct {
 	PromptID string
-	// Number is the queue position number the server gave it.
-	Number float64
+	// Number is the queue number the server gave it. Prompts queued at the front get negative numbers.
+	Number int64
 	// NodeErrors has validation errors for output nodes that were skipped. Usually empty.
 	NodeErrors map[string]json.RawMessage
 }
@@ -140,24 +141,34 @@ func (h *HistoryEntry) FilesOfKind(kind string) []OutputFile {
 	return out
 }
 
-func historyList(m map[string]json.RawMessage) []HistoryEntry {
-	ids := make([]string, 0, len(m))
-	for id := range m {
-		ids = append(ids, id)
+// historyList decodes a /history object and keeps the order the server wrote it in, oldest first. ok is false
+// when data isn't a JSON object.
+func historyList(data []byte) (out []HistoryEntry, ok bool) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return nil, false
 	}
-	sort.Strings(ids)
-	var out []HistoryEntry
-	for _, id := range ids {
-		if o := obj(m[id]); o != nil {
+	out = []HistoryEntry{}
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
+			return nil, false
+		}
+		id, _ := t.(string)
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return nil, false
+		}
+		if o := obj(raw); o != nil {
 			out = append(out, HistoryEntry{PromptID: id, Raw: o})
 		}
 	}
-	return out
+	return out, true
 }
 
 // QueueItem is one item in the server queue.
 type QueueItem struct {
-	Number   float64
+	Number   int64
 	PromptID string
 	// Raw is the queue tuple as the server sent it: number, prompt id, prompt, extra data, outputs.
 	Raw []json.RawMessage
@@ -180,13 +191,19 @@ func queueItems(raw json.RawMessage) []QueueItem {
 		if !ok {
 			continue
 		}
-		out = append(out, QueueItem{Number: float(a[0]), PromptID: id, Raw: a})
+		out = append(out, QueueItem{Number: int64(float(a[0])), PromptID: id, Raw: a})
 	}
 	return out
 }
 
 func (q *QueueState) has(id string) bool {
-	for _, it := range append(append([]QueueItem{}, q.Running...), q.Pending...) {
+	return q.running(id) || containsPrompt(q.Pending, id)
+}
+
+func (q *QueueState) running(id string) bool { return containsPrompt(q.Running, id) }
+
+func containsPrompt(items []QueueItem, id string) bool {
+	for _, it := range items {
 		if it.PromptID == id {
 			return true
 		}

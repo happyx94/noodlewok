@@ -183,7 +183,7 @@ func (c *wsConn) readFrame() (fin bool, op byte, payload []byte, err error) {
 	}
 	var mask [4]byte
 	if masked {
-		// Servers must not mask, but tolerate it.
+		// RFC 6455 says a client should fail on a masked server frame; this one tolerates it.
 		if _, err = io.ReadFull(c.br, mask[:]); err != nil {
 			return
 		}
@@ -239,11 +239,21 @@ func (c *wsConn) Close() error { return c.closeWith([]byte{0x03, 0xE8}) }
 func (c *wsConn) closeWith(payload []byte) error {
 	var err error
 	c.closeOnce.Do(func() {
-		_ = c.writeFrame(opClose, payload)
+		// The close frame is best effort. A peer that stopped reading could block the write, so it gets a
+		// second at most and the connection is closed either way.
+		done := make(chan struct{})
+		go func() {
+			_ = c.writeFrame(opClose, payload)
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+		}
+		err = c.rwc.Close()
 		c.wmu.Lock()
 		c.closed = true
 		c.wmu.Unlock()
-		err = c.rwc.Close()
 	})
 	return err
 }
@@ -259,6 +269,8 @@ func (c *wsConn) pingLoop(interval time.Duration, stop <-chan struct{}) {
 			return
 		case <-t.C:
 			if err := c.writeFrame(opPing, nil); err != nil {
+				// A dead link: close it so a blocked read returns instead of waiting on TCP keepalive.
+				c.rwc.Close()
 				return
 			}
 		}

@@ -86,14 +86,15 @@ func itoa(n int) string { return strconv.Itoa(n) }
 func fileRefs(raw json.RawMessage) []FileRef {
 	var out []FileRef
 	for _, v := range arr(raw) {
-		if f, ok := fileRefFrom(obj(v)); ok {
+		if f, ok := fileRefFrom(obj(v), FolderOutput); ok {
 			out = append(out, f)
 		}
 	}
 	return out
 }
 
-func fileRefFrom(o map[string]json.RawMessage) (FileRef, bool) {
+// fileRefFrom reads one file object; defType is used when the server left out "type".
+func fileRefFrom(o map[string]json.RawMessage, defType string) (FileRef, bool) {
 	if o == nil {
 		return FileRef{}, false
 	}
@@ -101,12 +102,12 @@ func fileRefFrom(o map[string]json.RawMessage) (FileRef, bool) {
 	if !ok {
 		name, ok = strOK(o["name"])
 	}
-	if !ok {
+	if !ok || name == "" {
 		return FileRef{}, false
 	}
 	t := str(o["type"])
 	if t == "" {
-		t = Output
+		t = defType
 	}
 	return FileRef{Filename: name, Subfolder: str(o["subfolder"]), Type: t}, true
 }

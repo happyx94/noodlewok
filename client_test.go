@@ -17,7 +17,7 @@ import (
 )
 
 func TestNewRejectsBadBaseURL(t *testing.T) {
-	for _, u := range []string{"ftp://x", "127.0.0.1:8188", "http://", "http://u:p@host", "http://h/?q=1", "http://h/#f", "http://h/?"} {
+	for _, u := range []string{"ftp://x", "127.0.0.1:8188", "http://", "http://u:p@host", "http://u:p@host:bad", "http://h/?q=1", "http://h/#f", "http://h/?"} {
 		if _, err := New(u); err == nil {
 			t.Errorf("%s: want error", u)
 		} else if strings.Contains(err.Error(), ":p@") {
@@ -117,8 +117,8 @@ func TestParseTextEvents(t *testing.T) {
 		{`{"type":"status","data":{"status":{}}}`, Status{QueueRemaining: -1}},
 		{`{"type":"execution_start","data":{"prompt_id":"p"}}`, ExecutionStart{Prompt: "p"}},
 		{`{"type":"executing","data":{"node":null,"prompt_id":"p"}}`, Executing{Prompt: "p", Done: true}},
-		{`{"type":"executing","data":{"node":"3","display_node":"3","prompt_id":"p"}}`, Executing{Prompt: "p", Node: "3", DisplayNode: "3"}},
-		{`{"type":"progress","data":{"value":4,"max":20,"node":"3","prompt_id":"p"}}`, Progress{Prompt: "p", Node: "3", Value: 4, Max: 20}},
+		{`{"type":"executing","data":{"node":"3","display_node":"3","prompt_id":"p"}}`, Executing{Prompt: "p", NodeID: "3", DisplayNode: "3"}},
+		{`{"type":"progress","data":{"value":4,"max":20,"node":"3","prompt_id":"p"}}`, Progress{Prompt: "p", NodeID: "3", Value: 4, Max: 20}},
 		{`{"type":"execution_success","data":{"prompt_id":"p"}}`, ExecutionSuccess{Prompt: "p"}},
 		{`{"type":"execution_interrupted","data":{"prompt_id":"p","node_id":"7"}}`, Interrupted{Prompt: "p", NodeID: "7"}},
 		{`{"type":"execution_cached","data":{"nodes":["1",2],"prompt_id":"p"}}`, ExecutionCached{Prompt: "p", Nodes: []string{"1", "2"}}},
@@ -613,10 +613,10 @@ func TestUpload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ref.Filename != "cat (1).png" || ref.InputPath() != "pets/cat (1).png" || ref.Type != Input {
+	if ref.Filename != "cat (1).png" || ref.InputPath() != "pets/cat (1).png" || ref.Type != FolderInput {
 		t.Errorf("ref %#v", ref)
 	}
-	if string(fileBody) != "PNGDATA" || fileType != "image/png" || strings.ContainsAny(fileName, "\r\n\"") {
+	if string(fileBody) != "PNGDATA" || fileType != "image/png" || fileName != "cat\"X-Evil: 1.png" {
 		t.Errorf("file part %q %q %q", fileName, fileType, fileBody)
 	}
 	if fields["overwrite"] != "true" || fields["subfolder"] != "pets" || fields["type"] != "input" {
@@ -672,14 +672,14 @@ func TestSmallCalls(t *testing.T) {
 	if o, err := c.ObjectInfoFor(ctx, "Nope"); err != nil || o != nil {
 		t.Errorf("missing class %s %v", o, err)
 	}
-	if b, err := c.View(ctx, FileRef{Filename: "x.png", Type: Temp}); err != nil || string(b) != "file-bytes" {
+	if b, err := c.View(ctx, FileRef{Filename: "x.png", Type: FolderTemp}); err != nil || string(b) != "file-bytes" {
 		t.Errorf("view %q %v", b, err)
 	}
 	var he *HTTPError
 	if _, err := c.View(ctx, FileRef{Filename: "x.png"}); !errors.As(err, &he) || he.StatusCode != 404 {
 		t.Errorf("view 404 %v", err)
 	}
-	if hs, err := c.History(ctx, 5, 0); err != nil || len(hs) != 2 || !hs[1].Succeeded() {
+	if hs, err := c.History(ctx, 5, 0); err != nil || len(hs) != 2 || hs[0].PromptID != "b" || !hs[0].Succeeded() {
 		t.Errorf("history %v %v", hs, err)
 	}
 	if err := c.Free(ctx, true, false); err != nil || lastBody != `{"free_memory":false,"unload_models":true}` {

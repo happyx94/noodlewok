@@ -11,15 +11,20 @@ import (
 //
 //	switch e := ev.(type) {
 //	case noodlewok.Progress:
-//		fmt.Println(e.Node, e.Value, e.Max)
+//		fmt.Println(e.NodeID, e.Value, e.Max)
 //	case noodlewok.Executed:
 //		fmt.Println(e.Files())
 //	}
 //
 // New event types may be added in minor releases, and messages this package doesn't model arrive as [Unknown].
+// Only this package implements Event.
+//
+// The events [ExecutionError] and [Interrupted] are what the socket reports; [Client.Run] turns them into the
+// errors *[ExecutionFailed] and *[ExecutionInterrupted].
 type Event interface {
 	// PromptID is the prompt the event is about, or "" when the server didn't say.
 	PromptID() string
+	isEvent()
 }
 
 // Status is a queue status message. SID is set on the first status after connecting.
@@ -41,7 +46,7 @@ type ExecutionCached struct {
 // use to say the prompt finished.
 type Executing struct {
 	Prompt      string
-	Node        string
+	NodeID      string
 	DisplayNode string
 	Done        bool
 }
@@ -49,7 +54,7 @@ type Executing struct {
 // Progress is step progress inside a node, such as sampler steps.
 type Progress struct {
 	Prompt string
-	Node   string
+	NodeID string
 	Value  int
 	Max    int
 }
@@ -57,7 +62,7 @@ type Progress struct {
 // Executed means a node finished and produced Output, for example {"images": [...]}.
 type Executed struct {
 	Prompt string
-	Node   string
+	NodeID string
 	Output map[string]json.RawMessage
 }
 
@@ -87,10 +92,12 @@ type Text struct {
 	Text   string
 }
 
-// Unknown is a message this package doesn't model yet. Binary messages show up with Type "binary:<n>".
+// Unknown is a message this package doesn't model yet. Text messages keep their data in Data. Binary messages
+// show up with Type "binary:<n>" and the whole message in Binary.
 type Unknown struct {
 	Type   string
 	Data   json.RawMessage
+	Binary []byte
 	Prompt string
 }
 
@@ -105,6 +112,19 @@ func (e Interrupted) PromptID() string      { return e.Prompt }
 func (e Preview) PromptID() string          { return e.Prompt }
 func (Text) PromptID() string               { return "" }
 func (e Unknown) PromptID() string          { return e.Prompt }
+func (Status) isEvent()                     {}
+func (ExecutionStart) isEvent()             {}
+func (ExecutionCached) isEvent()            {}
+func (Executing) isEvent()                  {}
+func (Progress) isEvent()                   {}
+func (Executed) isEvent()                   {}
+func (ExecutionSuccess) isEvent()           {}
+func (ExecutionError) isEvent()             {}
+func (Interrupted) isEvent()                {}
+func (Preview) isEvent()                    {}
+func (Text) isEvent()                       {}
+func (Unknown) isEvent()                    {}
+
 func (e ExecutionError) PromptID() string {
 	if e.Failure == nil {
 		return ""
@@ -159,15 +179,15 @@ func ParseTextEvent(msg []byte) Event {
 		return ExecutionCached{Prompt: pid, Nodes: strs(d["nodes"])}
 	case "executing":
 		node := d["node"]
-		return Executing{Prompt: pid, Node: str(node), DisplayNode: str(d["display_node"]), Done: isNull(node)}
+		return Executing{Prompt: pid, NodeID: str(node), DisplayNode: str(d["display_node"]), Done: isNull(node)}
 	case "progress":
-		return Progress{Prompt: pid, Node: str(d["node"]), Value: num(d["value"]), Max: num(d["max"])}
+		return Progress{Prompt: pid, NodeID: str(d["node"]), Value: num(d["value"]), Max: num(d["max"])}
 	case "executed":
 		node, ok := strOK(d["node"])
 		if !ok {
 			return Unknown{Type: *m.Type, Data: m.Data, Prompt: pid}
 		}
-		return Executed{Prompt: pid, Node: node, Output: obj(d["output"])}
+		return Executed{Prompt: pid, NodeID: node, Output: obj(d["output"])}
 	case "execution_success":
 		return ExecutionSuccess{Prompt: pid}
 	case "execution_error":
@@ -182,11 +202,11 @@ func ParseTextEvent(msg []byte) Event {
 // ParseBinaryEvent parses a binary websocket message: preview images (types 1 and 4) and node text (type 3).
 func ParseBinaryEvent(msg []byte) Event {
 	if len(msg) < 4 {
-		return Unknown{Type: "binary"}
+		return Unknown{Type: "binary", Binary: bytes.Clone(msg)}
 	}
 	kind := binary.BigEndian.Uint32(msg)
 	rest := msg[4:]
-	bad := Unknown{Type: "binary:" + itoa(int(kind))}
+	bad := Unknown{Type: "binary:" + itoa(int(kind)), Binary: bytes.Clone(msg)}
 	switch kind {
 	case 1:
 		if len(rest) < 4 {

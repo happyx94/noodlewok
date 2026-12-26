@@ -54,7 +54,8 @@ func WithClientID(id string) Option {
 func New(baseURL string, opts ...Option) (*Client, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil {
-		return nil, fmt.Errorf("noodlewok: invalid base URL: %w", err)
+		// url.Parse errors quote the raw input, which may hold a password.
+		return nil, errors.New("noodlewok: invalid base URL")
 	}
 	scheme := strings.ToLower(u.Scheme)
 	switch {
@@ -139,7 +140,7 @@ func (c *Client) queuePrompt(ctx context.Context, w Workflow, opts *QueueOptions
 	if !ok {
 		return nil, unexpected("/prompt response has no prompt_id")
 	}
-	return &QueuedPrompt{PromptID: id, Number: float(o["number"]), NodeErrors: obj(o["node_errors"])}, nil
+	return &QueuedPrompt{PromptID: id, Number: int64(float(o["number"])), NodeErrors: obj(o["node_errors"])}, nil
 }
 
 // Queue returns the running and pending items.
@@ -149,6 +150,9 @@ func (c *Client) Queue(ctx context.Context) (*QueueState, error) {
 		return nil, err
 	}
 	o := obj(data)
+	if o == nil {
+		return nil, unexpected("/queue response is not a JSON object")
+	}
 	return &QueueState{Running: queueItems(o["queue_running"]), Pending: queueItems(o["queue_pending"])}, nil
 }
 
@@ -177,7 +181,9 @@ func (c *Client) Interrupt(ctx context.Context, promptID string) error {
 
 // --- History and outputs ---
 
-// History returns recent history. maxItems <= 0 means no limit; offset skips that many of the newest entries.
+// History returns history entries, oldest first, in the order the server keeps them. maxItems <= 0 means no
+// limit. With maxItems > 0 and offset 0 you get the newest maxItems entries; a positive offset counts from the
+// oldest entry instead, which is how the server pages.
 func (c *Client) History(ctx context.Context, maxItems, offset int) ([]HistoryEntry, error) {
 	q := url.Values{}
 	if maxItems > 0 {
@@ -190,7 +196,11 @@ func (c *Client) History(ctx context.Context, maxItems, offset int) ([]HistoryEn
 	if err != nil {
 		return nil, err
 	}
-	return historyList(obj(data)), nil
+	list, ok := historyList(data)
+	if !ok {
+		return nil, unexpected("/history response is not a JSON object")
+	}
+	return list, nil
 }
 
 // HistoryFor returns the history entry for one prompt, or nil if the server has none (still queued, running,
@@ -200,7 +210,11 @@ func (c *Client) HistoryFor(ctx context.Context, promptID string) (*HistoryEntry
 	if err != nil {
 		return nil, err
 	}
-	raw, ok := obj(data)[promptID]
+	all := obj(data)
+	if all == nil {
+		return nil, unexpected("/history response is not a JSON object")
+	}
+	raw, ok := all[promptID]
 	if !ok {
 		return nil, nil
 	}
@@ -260,7 +274,7 @@ func (c *Client) viewURL(f FileRef) *url.URL {
 	q.Set("subfolder", f.Subfolder)
 	t := f.Type
 	if t == "" {
-		t = Output
+		t = FolderOutput
 	}
 	q.Set("type", t)
 	return c.url([]string{"view"}, q)
@@ -271,7 +285,7 @@ func (c *Client) viewURL(f FileRef) *url.URL {
 // UploadOptions tune [Client.UploadImage] and [Client.UploadMask].
 type UploadOptions struct {
 	Subfolder string
-	// Type is the server folder; [Input] when empty.
+	// Type is the server folder; [FolderInput] when empty.
 	Type string
 	// Overwrite replaces a file with the same name instead of letting the server pick a new name.
 	Overwrite bool
@@ -288,7 +302,7 @@ func (c *Client) UploadImage(ctx context.Context, image io.Reader, filename stri
 func (c *Client) UploadMask(ctx context.Context, mask io.Reader, filename string, original FileRef, opts *UploadOptions) (FileRef, error) {
 	t := original.Type
 	if t == "" {
-		t = Input
+		t = FolderInput
 	}
 	ref, _ := json.Marshal(map[string]string{"filename": original.Filename, "subfolder": original.Subfolder, "type": t})
 	return c.upload(ctx, []string{"upload", "mask"}, mask, filename, "image/png", opts, map[string]string{"original_ref": string(ref)})
@@ -312,7 +326,7 @@ func (c *Client) upload(ctx context.Context, p []string, r io.Reader, filename, 
 	}
 	t := opts.Type
 	if t == "" {
-		t = Input
+		t = FolderInput
 	}
 	fields := [][2]string{{"type", t}, {"subfolder", opts.Subfolder}, {"overwrite", strconv.FormatBool(opts.Overwrite)}}
 	for k, v := range extra {
@@ -335,7 +349,7 @@ func (c *Client) upload(ctx context.Context, p []string, r io.Reader, filename, 
 	if err != nil {
 		return FileRef{}, err
 	}
-	f, ok := fileRefFrom(obj(data))
+	f, ok := fileRefFrom(obj(data), t)
 	if !ok {
 		return FileRef{}, unexpected("upload response has no file name")
 	}
@@ -364,7 +378,11 @@ func (c *Client) ObjectInfoFor(ctx context.Context, nodeClass string) (json.RawM
 	if err != nil {
 		return nil, err
 	}
-	v, ok := obj(data)[nodeClass]
+	all := obj(data)
+	if all == nil {
+		return nil, unexpected("/object_info response is not a JSON object")
+	}
+	v, ok := all[nodeClass]
 	if !ok {
 		return nil, nil
 	}
@@ -404,6 +422,10 @@ func (c *Client) stringList(ctx context.Context, p []string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	var list []json.RawMessage
+	if json.Unmarshal(data, &list) != nil || list == nil {
+		return nil, unexpected("/" + strings.Join(p, "/") + " response is not a JSON array")
+	}
 	out := strs(data)
 	if out == nil {
 		out = []string{}
@@ -421,7 +443,6 @@ func (c *Client) Free(ctx context.Context, unloadModels, freeMemory bool) error 
 
 func (c *Client) url(segments []string, q url.Values) *url.URL {
 	u := *c.baseURL
-	u.User = nil
 	p := strings.TrimRight(u.EscapedPath(), "/")
 	for _, s := range segments {
 		p += "/" + escapeSegment(s)
@@ -505,8 +526,10 @@ func (c *Client) exchange(req *http.Request, onError errorFunc) ([]byte, error) 
 	if err != nil {
 		return nil, err
 	}
-	if len(bytes.TrimSpace(data)) > 0 && !json.Valid(data) && strings.Contains(resp.Header.Get("Content-Type"), "json") {
-		return nil, unexpected("server sent invalid JSON")
+	// Check JSON whatever the Content-Type says: a proxy login page served with 200 must not read as an empty
+	// queue or missing history.
+	if len(bytes.TrimSpace(data)) > 0 && !json.Valid(data) {
+		return nil, unexpected("server sent a response that is not JSON")
 	}
 	return data, nil
 }
@@ -550,9 +573,10 @@ func port(u *url.URL) string {
 	}
 }
 
-// quoteField escapes a value for a quoted multipart header parameter; quotes and line breaks would end it early.
+// quoteField escapes a value for a quoted multipart header parameter the way mime/multipart does. Line breaks
+// would end the header early, so they are dropped.
 func quoteField(s string) string {
-	return strings.NewReplacer(`\`, "%5C", `"`, "%22", "\r", "%0D", "\n", "%0A").Replace(s)
+	return strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\r", "", "\n", "").Replace(s)
 }
 
 func mimeType(name string) string {

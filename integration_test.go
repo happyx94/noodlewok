@@ -77,7 +77,7 @@ func TestIntegrationUploadRunDownload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ref.Type != Input {
+	if ref.Type != FolderInput {
 		t.Errorf("upload type %q", ref.Type)
 	}
 
@@ -97,7 +97,7 @@ func TestIntegrationUploadRunDownload(t *testing.T) {
 	for _, e := range seen {
 		switch ev := e.(type) {
 		case Executed:
-			executed = executed || ev.Node == "3"
+			executed = executed || ev.NodeID == "3"
 		case ExecutionSuccess:
 			success = true
 		}

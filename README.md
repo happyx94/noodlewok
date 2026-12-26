@@ -35,7 +35,7 @@ w = w.MustSet("6", "text", "a lighthouse at dusk, oil painting").
 h, err := c.Run(ctx, w, &noodlewok.RunOptions{
 	OnEvent: func(e noodlewok.Event) error {
 		if p, ok := e.(noodlewok.Progress); ok {
-			fmt.Printf("%s: %d/%d\n", p.Node, p.Value, p.Max)
+			fmt.Printf("%s: %d/%d\n", p.NodeID, p.Value, p.Max)
 		}
 		return nil
 	},
@@ -45,7 +45,7 @@ if err != nil {
 }
 
 for _, out := range h.FilesOfKind("images") {
-	f, err := os.Create(out.File.Filename)
+	f, err := os.Create(filepath.Base(out.File.Filename)) // the name comes from the server
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -63,7 +63,7 @@ for _, out := range h.FilesOfKind("images") {
 - `*ExecutionInterrupted` when the prompt is interrupted
 - `*PromptLost` if the prompt vanishes from the queue without history
 
-If the run ends early (the context is cancelled, `OnEvent` returns an error) the prompt is taken off the queue. If it's already running it gets interrupted by its prompt id, and only if it's the one running, so it never stops someone else's job. Single failed history or queue checks (a timeout, a 5xx from a proxy) are retried.
+If the run ends early (the context is cancelled, `OnEvent` returns an error) the prompt is taken off the queue. If it's already running it gets interrupted by its prompt id, and only after checking it's the one running. Recent servers also check the id on their side. Older ones don't, so there's a small window where a job that just started could be hit. Single failed history or queue checks (a timeout, a 5xx from a proxy) are retried.
 
 Node ids are strings from the exported file. When you don't want to hard-code them, `NodesOfClass("KSampler")` and `NodesTitled("Positive")` look them up. Titles come from `_meta.title`, so renaming a node in the editor gives it a stable handle. `Set` returns a new workflow and leaves the old one alone. Numbers are kept as written, so seeds up to `math.MaxUint64` survive a round trip.
 
@@ -91,7 +91,7 @@ for {
 	}
 	switch ev := e.(type) {
 	case noodlewok.Executing:
-		fmt.Println("running node", ev.Node)
+		fmt.Println("running node", ev.NodeID)
 	case noodlewok.Preview:
 		showPreview(ev.MIMEType, ev.Data)
 	case noodlewok.ExecutionError:
@@ -128,7 +128,7 @@ c, err := noodlewok.New("https://example.com/comfy",
 	noodlewok.WithHeader("Authorization", "Bearer "+token))
 ```
 
-The headers go on every request, including the websocket upgrade. A path prefix in the base URL is kept for every call. When a redirect goes to another scheme, host or port, the client drops these headers along with `Authorization`, `Proxy-Authorization` and `Cookie`. That also holds when you pass your own `http.Client` with `WithHTTPClient`; the client is copied and your `CheckRedirect` still runs. `ViewURL` is a plain URL and doesn't carry the headers.
+The headers go on every request, including the websocket upgrade. A path prefix in the base URL is kept for every call. When a redirect goes to another scheme, host or port (an http to https hop on the same host counts), the client drops these headers along with `Authorization`, `Proxy-Authorization` and `Cookie`. That also holds when you pass your own `http.Client` with `WithHTTPClient`; the client is copied and your `CheckRedirect` still runs. `ViewURL` is a plain URL and doesn't carry the headers.
 
 ## Compatibility
 

@@ -3,17 +3,20 @@ package noodlewok
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"sync"
+	"syscall"
 	"time"
 )
 
 var (
 	connectTimeout     = 10 * time.Second
 	cleanupTimeout     = 5 * time.Second
+	cleanupSettle      = 300 * time.Millisecond
 	socketHistoryCheck = 10 * time.Second
 	pingInterval       = 20 * time.Second
 	transientRetries   = 3
@@ -23,6 +26,7 @@ var (
 // Stream is an open websocket from [Client.Events]. Call [Stream.Next] in a loop and [Stream.Close] when done.
 type Stream struct {
 	conn      *wsConn
+	eof       bool
 	stop      chan struct{}
 	cancel    context.CancelFunc
 	closeOnce sync.Once
@@ -54,16 +58,17 @@ func (c *Client) events(ctx context.Context, socketID string) (*Stream, error) {
 	}
 	timer := time.AfterFunc(connectTimeout, cancel)
 	conn, err := dialWS(sctx, c.hc, req)
-	if !timer.Stop() && err == nil {
-		// The timer fired just as the dial finished; the socket may be dead already.
-		conn.Close()
-		cancel()
-		return nil, context.DeadlineExceeded
-	}
-	if err != nil {
+	fired := !timer.Stop()
+	if err != nil || fired {
+		if conn != nil {
+			conn.Close()
+		}
 		cancel()
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if fired {
+			return nil, fmt.Errorf("noodlewok: websocket handshake timed out: %w", context.DeadlineExceeded)
 		}
 		return nil, err
 	}
@@ -77,6 +82,9 @@ func (c *Client) events(ctx context.Context, socketID string) (*Stream, error) {
 // the connection broke or the stream was closed.
 func (s *Stream) Next() (Event, error) {
 	for {
+		if s.eof {
+			return nil, io.EOF
+		}
 		op, data, err := s.conn.readMessage()
 		if err != nil {
 			select {
@@ -85,6 +93,7 @@ func (s *Stream) Next() (Event, error) {
 			default:
 			}
 			if errors.Is(err, io.EOF) {
+				s.eof = true
 				return nil, io.EOF
 			}
 			return nil, err
@@ -199,8 +208,11 @@ func (c *Client) Run(ctx context.Context, w Workflow, opts *RunOptions) (*Histor
 		return nil, err
 	}
 
+	queueUnsure := false
 	h, err := func() (*HistoryEntry, error) {
 		if _, err := c.queuePrompt(ctx, w, &QueueOptions{PromptID: id, Front: opts.Front, ExtraData: opts.ExtraData}, socketID); err != nil {
+			// The request may have reached the server even though we didn't get the answer.
+			queueUnsure = true
 			return nil, err
 		}
 		for _, e := range early {
@@ -221,7 +233,7 @@ func (c *Client) Run(ctx context.Context, w Workflow, opts *RunOptions) (*Histor
 	if finished(err) {
 		return nil, err
 	}
-	c.cleanUp(ctx, id)
+	c.cleanUp(ctx, id, queueUnsure)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -273,8 +285,8 @@ func (c *Client) followSocket(ctx context.Context, ch <-chan Event, id string, p
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-timer.C:
-			// Quiet for a while: make sure the prompt didn't finish without us hearing, or vanish from the queue
-			// (a cleared queue sends no event for it).
+			// Every few seconds, events or not: make sure the prompt didn't finish without us hearing, or vanish
+			// from the queue (a cleared queue sends no event for it).
 			h, err := retrying(ctx, func() (*HistoryEntry, error) { return c.HistoryFor(ctx, id) })
 			if err != nil {
 				return err
@@ -314,12 +326,17 @@ func (c *Client) followSocket(ctx context.Context, ch <-chan Event, id string, p
 			}
 			switch ev := e.(type) {
 			case ExecutionSuccess:
-				return nil
+				if ev.Prompt == id {
+					return nil
+				}
 			case Executing:
 				if ev.Done && ev.Prompt == id {
 					return nil
 				}
 			case ExecutionError:
+				if ev.PromptID() != id {
+					continue
+				}
 				f := ExecutionFailed{}
 				if ev.Failure != nil {
 					f = *ev.Failure
@@ -327,6 +344,9 @@ func (c *Client) followSocket(ctx context.Context, ch <-chan Event, id string, p
 				f.PromptID = id
 				return &f
 			case Interrupted:
+				if ev.Prompt != id {
+					continue
+				}
 				return &ExecutionInterrupted{PromptID: id, NodeID: ev.NodeID}
 			}
 		}
@@ -423,39 +443,49 @@ func transient(ctx context.Context, err error) bool {
 	}
 	var he *HTTPError
 	if errors.As(err, &he) {
-		return he.StatusCode >= 500
+		return he.StatusCode == 500 || he.StatusCode == 502 || he.StatusCode == 503 || he.StatusCode == 504
 	}
 	var ne net.Error
-	var ue *url.Error
-	return errors.As(err, &ne) || errors.As(err, &ue) || errors.Is(err, io.ErrUnexpectedEOF)
+	if errors.As(err, &ne) && ne.Timeout() {
+		return true
+	}
+	return errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)
 }
 
 // cleanUp takes the prompt off the queue, and interrupts it only if it's the one running. Older servers ignore
 // prompt_id on /interrupt and stop whatever runs, so a blind interrupt could hit someone else's job. It runs
-// even when ctx is already done.
-func (c *Client) cleanUp(ctx context.Context, id string) {
+// even when ctx is already done. When the queue request may still be landing on the server, it waits a moment
+// first and checks once more afterwards.
+func (c *Client) cleanUp(ctx context.Context, id string, queueUnsure bool) {
 	base := context.WithoutCancel(ctx)
 	call := func(f func(context.Context) error) error {
 		cctx, cancel := context.WithTimeout(base, cleanupTimeout)
 		defer cancel()
 		return f(cctx)
 	}
-	_ = call(func(cctx context.Context) error { return c.DeleteFromQueue(cctx, id) })
-	running := false
-	_ = call(func(cctx context.Context) error {
-		q, err := c.Queue(cctx)
-		if err != nil {
-			return err
+	rounds := 1
+	if queueUnsure {
+		time.Sleep(cleanupSettle)
+		rounds = 2
+	}
+	for i := 0; i < rounds; i++ {
+		if i > 0 {
+			time.Sleep(cleanupSettle)
 		}
-		for _, it := range q.Running {
-			if it.PromptID == id {
-				running = true
+		_ = call(func(cctx context.Context) error { return c.DeleteFromQueue(cctx, id) })
+		running := false
+		_ = call(func(cctx context.Context) error {
+			q, err := c.Queue(cctx)
+			if err != nil {
+				return err
 			}
+			running = q.running(id)
+			return nil
+		})
+		if running {
+			_ = call(func(cctx context.Context) error { return c.Interrupt(cctx, id) })
 		}
-		return nil
-	})
-	if running {
-		_ = call(func(cctx context.Context) error { return c.Interrupt(cctx, id) })
 	}
 }
 
