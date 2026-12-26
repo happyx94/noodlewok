@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0
+## 0.1.0 (2026-12-26)
 
 First release.
 
@@ -9,3 +9,4 @@ First release.
 - `Events` streams websocket events, including binary previews and progress text.
 - `Workflow` for API-format workflows with copy-on-write input edits and lookup by class or title.
 - Headers you pass are dropped on cross-origin redirects.
+- A response that isn't JSON (a proxy login page, say) is an error, not an empty queue or missing history.
