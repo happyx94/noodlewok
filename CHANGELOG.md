@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- New integration test: a queue request that reaches the server between cleanup's two passes is taken off the queue by the second one. It never runs, no interrupt is sent, and the prompt in front of it keeps running.
+
 ## 0.1.2 (2026-12-26)
 
 - All of `Run`'s cleanup now fits in about 10s even when the server stops answering. Before, each step had its own 5s limit, so a hung server could hold up the return for 20s or more.
