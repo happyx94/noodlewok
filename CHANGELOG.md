@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Docs: when cleanup looks for a prompt whose queue request failed or was cancelled before the reply (at about 0.3s and 0.6s), and that one showing up later can still run.
+- New integration tests for `Run` without a websocket (polling history): finishing, cancelling while it runs or waits in the queue, and an interrupt from another client.
+
 ## 0.1.1 (2026-12-26)
 
 - Cancelling a `Run` right as its prompt starts now stops it. ComfyUI lists a prompt as running a moment before it can be interrupted, so on ComfyUI 0.3.57 and newer (where `/interrupt` honors `prompt_id`) the cleanup resends the interrupt while the prompt is still listed as running, for up to 5s. Older servers still get a single interrupt.

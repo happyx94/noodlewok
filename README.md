@@ -63,7 +63,7 @@ for _, out := range h.FilesOfKind("images") {
 - `*ExecutionInterrupted` when the prompt is interrupted
 - `*PromptLost` if the prompt vanishes from the queue without history
 
-If the run ends early (the context is cancelled, `OnEvent` returns an error) the prompt is taken off the queue. If it's already running it gets interrupted by its prompt id, and only after checking it's the one running. Recent servers also check the id on their side. Older ones don't, so there's a small window where a job that just started could be hit. Single failed history or queue checks (a timeout, a 5xx from a proxy) are retried.
+If the run ends early (the context is cancelled, `OnEvent` returns an error) the prompt is taken off the queue. If it's already running it gets interrupted by its prompt id, and only after checking it's the one running. Recent servers also check the id on their side. Older ones don't, so there's a small window where a job that just started could be hit. Single failed history or queue checks (a timeout, a 5xx from a proxy) are retried. If the queue request failed or was cancelled before its reply came back, the prompt may still reach the server. Cleanup checks for it twice, at about 0.3s and again at about 0.6s or later. A prompt that shows up in the queue after that can still run.
 
 Node ids are strings from the exported file. When you don't want to hard-code them, `NodesOfClass("KSampler")` and `NodesTitled("Positive")` look them up. Titles come from `_meta.title`, so renaming a node in the editor gives it a stable handle. `Set` returns a new workflow and leaves the old one alone. Numbers are kept as written, so seeds up to `math.MaxUint64` survive a round trip.
 
@@ -133,7 +133,7 @@ The headers go on every request, including the websocket upgrade. A path prefix 
 ## Compatibility
 
 - Go 1.23 or newer.
-- Tested in CI against ComfyUI v0.50.0 running on CPU: upload, run, websocket events, download, a rejected prompt, and cancelling a run while it runs or waits in the queue (the prompt is interrupted or dropped, other prompts keep running).
+- Tested in CI against ComfyUI v0.50.0 running on CPU: upload, run, websocket events, download, a rejected prompt, and cancelling a run while it runs or waits in the queue, with and without the websocket, and an interrupt from another client (the prompt is interrupted or dropped, other prompts keep running).
 
 ## License
 

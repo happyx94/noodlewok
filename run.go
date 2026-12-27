@@ -162,6 +162,11 @@ type RunOptions struct {
 // seconds. Single failed history or queue checks (a timeout, a 5xx from a proxy) are retried before the run
 // gives up.
 //
+// If the queue request failed or was cancelled before its reply came back, the server may still have the
+// prompt. Cleanup then checks for it at about 0.3s and again at about 0.6s or later, removing or interrupting
+// it each time. A prompt that shows up in the queue after the last check (a request stuck in a slow proxy, say)
+// can still run; check [Client.Queue] or [Client.HistoryFor] with the prompt id if that matters.
+//
 // Errors to expect: *[PromptRejected], *[ExecutionFailed], *[ExecutionInterrupted], *[PromptLost], or the
 // context's error.
 func (c *Client) Run(ctx context.Context, w Workflow, opts *RunOptions) (*HistoryEntry, error) {

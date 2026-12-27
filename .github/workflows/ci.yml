@@ -91,6 +91,10 @@ jobs:
           grep -q -- "--- PASS: TestIntegrationRunCancelAnyTime" it.log
           grep -q -- "--- PASS: TestIntegrationRunCancelDuringQueueRequest" it.log
           grep -q -- "--- PASS: TestIntegrationEventsCloseOnCancel" it.log
+          grep -q -- "--- PASS: TestIntegrationPollingRunCompletes" it.log
+          grep -q -- "--- PASS: TestIntegrationPollingRunCancelInterruptsRunning" it.log
+          grep -q -- "--- PASS: TestIntegrationPollingRunCancelWhilePending" it.log
+          grep -q -- "--- PASS: TestIntegrationPollingRunInterruptedElsewhere" it.log
       - name: Server log
         if: always()
         run: tail -n 200 comfyui.log || true
