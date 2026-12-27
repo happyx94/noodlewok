@@ -18,6 +18,7 @@ import (
 var (
 	connectTimeout     = 10 * time.Second
 	cleanupTimeout     = 5 * time.Second
+	cleanupBudget      = 10 * time.Second
 	cleanupSettle      = 300 * time.Millisecond
 	interruptRetry     = 500 * time.Millisecond
 	socketHistoryCheck = 10 * time.Second
@@ -159,13 +160,15 @@ type RunOptions struct {
 //
 // If the run ends early (ctx is done, OnEvent returned an error, a network error) the prompt is removed from the
 // queue, or interrupted if it's the one running, best effort. That cleanup can delay the return by a few
-// seconds. Single failed history or queue checks (a timeout, a 5xx from a proxy) are retried before the run
-// gives up.
+// seconds, at most about 10s if the server stops answering. Single failed history or queue checks (a timeout,
+// a 5xx from a proxy) are retried before the run gives up.
 //
 // If the queue request failed or was cancelled before its reply came back, the server may still have the
 // prompt. Cleanup then checks for it at about 0.3s and again at about 0.6s or later, removing or interrupting
-// it each time. A prompt that shows up in the queue after the last check (a request stuck in a slow proxy, say)
-// can still run; check [Client.Queue] or [Client.HistoryFor] with the prompt id if that matters.
+// it each time. A 4xx answer means the server (or a proxy in front of it) turned the request away, so
+// cleanup makes one quick pass instead. A prompt that shows up in the queue after the last check (a request
+// stuck in a slow proxy, say) can still run; check [Client.Queue] or [Client.HistoryFor] with the prompt id if
+// that matters.
 //
 // Errors to expect: *[PromptRejected], *[ExecutionFailed], *[ExecutionInterrupted], *[PromptLost], or the
 // context's error.
@@ -228,8 +231,10 @@ func (c *Client) Run(ctx context.Context, w Workflow, opts *RunOptions) (*Histor
 	queueUnsure := false
 	h, err := func() (*HistoryEntry, error) {
 		if _, err := c.queuePrompt(ctx, w, &QueueOptions{PromptID: id, Front: opts.Front, ExtraData: opts.ExtraData}, socketID); err != nil {
-			// The request may have reached the server even though we didn't get the answer.
-			queueUnsure = true
+			// The request may have reached the server even though we didn't get the answer. A 4xx is an answer:
+			// the request was turned away, so there is nothing still on its way.
+			var he *HTTPError
+			queueUnsure = !(errors.As(err, &he) && he.StatusCode >= 400 && he.StatusCode < 500)
 			return nil, err
 		}
 		for _, e := range early {
@@ -481,22 +486,26 @@ func transient(ctx context.Context, err error) bool {
 // prompt_id on /interrupt and stop whatever runs, so a blind interrupt could hit someone else's job. It runs
 // even when ctx is already done. When the queue request may still be landing on the server, it waits a moment
 // first and checks once more afterwards. On servers that honor prompt_id it resends the interrupt while the
-// prompt is still listed as running; older servers get a single interrupt.
+// prompt is still listed as running; older servers get a single interrupt. All of it stops after
+// cleanupBudget, so a server that stops answering can't hold up the return for long.
 func (c *Client) cleanUp(ctx context.Context, id string, queueUnsure bool) {
-	base := context.WithoutCancel(ctx)
+	dctx, cancelAll := context.WithTimeout(context.WithoutCancel(ctx), cleanupBudget)
+	defer cancelAll()
 	call := func(f func(context.Context) error) error {
-		cctx, cancel := context.WithTimeout(base, cleanupTimeout)
+		cctx, cancel := context.WithTimeout(dctx, cleanupTimeout)
 		defer cancel()
 		return f(cctx)
 	}
 	rounds := 1
 	if queueUnsure {
-		time.Sleep(cleanupSettle)
 		rounds = 2
 	}
 	for i := 0; i < rounds; i++ {
-		if i > 0 {
-			time.Sleep(cleanupSettle)
+		if queueUnsure && sleep(dctx, cleanupSettle) != nil {
+			return
+		}
+		if dctx.Err() != nil {
+			return
 		}
 		_ = call(func(cctx context.Context) error { return c.DeleteFromQueue(cctx, id) })
 		running := false
@@ -509,8 +518,8 @@ func (c *Client) cleanUp(ctx context.Context, id string, queueUnsure bool) {
 			return nil
 		})
 		if running {
-			if c.targetedInterrupt(base) {
-				c.interruptUntilStopped(base, id)
+			if c.targetedInterrupt(dctx) {
+				c.interruptUntilStopped(dctx, id)
 			} else {
 				_ = call(func(cctx context.Context) error { return c.Interrupt(cctx, id) })
 			}
@@ -519,8 +528,9 @@ func (c *Client) cleanUp(ctx context.Context, id string, queueUnsure bool) {
 }
 
 // interruptUntilStopped interrupts the prompt and resends the interrupt while /queue still lists it as running,
-// for up to cleanupTimeout in total. ComfyUI lists a prompt as running a moment before its executor picks it up,
-// and an interrupt that lands in that gap is dropped. Only use it on servers that honor prompt_id.
+// for up to cleanupTimeout in total (less if base ends first). ComfyUI lists a prompt as running a moment before
+// its executor picks it up, and an interrupt that lands in that gap is dropped. Only use it on servers that
+// honor prompt_id.
 func (c *Client) interruptUntilStopped(base context.Context, id string) {
 	dctx, cancel := context.WithTimeout(base, cleanupTimeout)
 	defer cancel()
@@ -540,12 +550,15 @@ func (c *Client) interruptUntilStopped(base context.Context, id string) {
 var targetedMinVersion = [3]int{0, 3, 57}
 
 // targetedInterrupt reports whether the server honors prompt_id on /interrupt, from its version in
-// /system_stats. An unknown or unreadable version counts as no. A successful answer is cached.
+// /system_stats. An unknown or unreadable version counts as no. A successful answer is cached. The lock isn't
+// held during the request, so a hung server can't make another cleanup wait past its budget; two cleanups at
+// once may both ask, which is harmless.
 func (c *Client) targetedInterrupt(base context.Context) bool {
 	c.targetedMu.Lock()
-	defer c.targetedMu.Unlock()
-	if c.targeted != 0 {
-		return c.targeted == 1
+	known := c.targeted
+	c.targetedMu.Unlock()
+	if known != 0 {
+		return known == 1
 	}
 	ctx, cancel := context.WithTimeout(base, cleanupTimeout)
 	defer cancel()
@@ -553,11 +566,14 @@ func (c *Client) targetedInterrupt(base context.Context) bool {
 	if err != nil {
 		return false
 	}
-	c.targeted = 2
+	v := 2
 	if versionAtLeast(st.ComfyUIVersion, targetedMinVersion) {
-		c.targeted = 1
+		v = 1
 	}
-	return c.targeted == 1
+	c.targetedMu.Lock()
+	c.targeted = v
+	c.targetedMu.Unlock()
+	return v == 1
 }
 
 // versionAtLeast compares a "major.minor.patch" version, with an optional leading v and trailing suffix.

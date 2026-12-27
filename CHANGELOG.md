@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 (2026-12-26)
 
-- Docs: when cleanup looks for a prompt whose queue request failed or was cancelled before the reply (at about 0.3s and 0.6s), and that one showing up later can still run.
+- All of `Run`'s cleanup now fits in about 10s even when the server stops answering. Before, each step had its own 5s limit, so a hung server could hold up the return for 20s or more.
+- A 4xx answer to the queue request (from the server or a proxy in front of it) now gets one quick cleanup pass, since the request was turned away. Before, cleanup waited and checked twice as if the prompt might still be on its way.
+- Docs: say when cleanup looks for a prompt whose queue request failed or was cancelled before the reply (about 0.3s and 0.6s), and that one showing up later can still run.
 - New integration tests for `Run` without a websocket (polling history): finishing, cancelling while it runs or waits in the queue, and an interrupt from another client.
 
 ## 0.1.1 (2026-12-26)
