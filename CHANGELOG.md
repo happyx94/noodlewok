@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0 (2026-12-28)
+
+- New `CancelPrompts` cancels several prompts and returns the ids that had something to cancel. Each id goes through `CancelPrompt`, pending prompts first in run order and a running one last, so stopping one doesn't hand the worker to another prompt from the list. It doesn't use `POST /api/jobs/cancel`, since that call only reports whether any id was cancelled. It stops at the first error and returns what it cancelled before it.
+- New integration test runs `CancelPrompts` against a real ComfyUI on both paths: three pending prompts and a running one, two of the pending ones cancelled, the third left to finish.
+
 ## 0.3.0 (2026-12-28)
 
 - New `CancelPrompt` stops a pending or running prompt on any server. On ComfyUI 0.26.0 and newer it uses `POST /api/jobs/{id}/cancel`, which the server checks and acts on in one step, so it can't hit another prompt that started in between. Older servers get a queue delete plus an interrupt by id, only if `/api/queue` lists the prompt as running. On servers that check the id (0.26.0 on, or 0.3.57 on with the older calls) it waits for a running prompt to stop, resending the cancel meanwhile, for up to about 5s.

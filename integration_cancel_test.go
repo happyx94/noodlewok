@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -493,6 +494,78 @@ func TestIntegrationCancelPrompt(t *testing.T) {
 				t.Fatalf("still running after CancelPrompt returned: %+v %v", q, err)
 			}
 			waitUntil(t, 20*time.Second, "an interrupted history entry", interruptedInHistory(c, fresh.PromptID))
+		})
+	}
+}
+
+// CancelPrompts takes several pending prompts off the queue and stops the running one, leaving a prompt that
+// wasn't listed alone. It reports exactly the ids it cancelled, in the order given.
+func TestIntegrationCancelPrompts(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		name := "jobs API"
+		if legacy {
+			name = "old calls"
+		}
+		t.Run(name, func(t *testing.T) {
+			c := itClient(t)
+			needSleepNode(t, c)
+			settle(t, c)
+			defer settle(t, c)
+			if legacy {
+				c.jobsCancel.Store(cancelLegacy)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+
+			blocker, err := c.QueuePrompt(ctx, sleepWorkflow(t, 120), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var waiting []string
+			for i := 0; i < 3; i++ {
+				p, err := c.QueuePrompt(ctx, sleepWorkflow(t, 1), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				waiting = append(waiting, p.PromptID)
+			}
+			waitUntil(t, 30*time.Second, "the blocker to be listed as running", func(ctx context.Context) (bool, error) {
+				q, err := c.Queue(ctx)
+				return err == nil && q.running(blocker.PromptID), err
+			})
+
+			unknown := newUUID()
+			got, err := c.CancelPrompts(ctx, blocker.PromptID, waiting[2], unknown, waiting[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{blocker.PromptID, waiting[2], waiting[0]}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("cancelled %v, want %v", got, want)
+			}
+			q, err := c.Queue(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if q.has(blocker.PromptID) || q.has(waiting[0]) || q.has(waiting[2]) {
+				t.Fatalf("a cancelled prompt is still queued or running: %+v", q)
+			}
+			waitUntil(t, 20*time.Second, "an interrupted history entry", interruptedInHistory(c, blocker.PromptID))
+			// The one left out runs to the end.
+			waitUntil(t, 30*time.Second, "the unlisted prompt to finish", jobStatusIs(c, waiting[1], JobCompleted))
+			for _, id := range []string{waiting[0], waiting[2]} {
+				if h, err := c.HistoryFor(ctx, id); err != nil || h != nil {
+					t.Errorf("cancelled pending prompt %s ran anyway: %+v %v", id, h, err)
+				}
+			}
+			if legacy && c.jobsCancel.Load() != cancelLegacy {
+				t.Errorf("legacy path switched to the jobs API")
+			}
+			if !legacy && c.jobsCancel.Load() != cancelJobsAPI {
+				t.Errorf("server's jobs cancel call wasn't used")
+			}
+			if got, err := c.CancelPrompts(ctx, blocker.PromptID, unknown); err != nil || len(got) != 0 {
+				t.Errorf("cancel finished and unknown prompts: %v %v", got, err)
+			}
 		})
 	}
 }

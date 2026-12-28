@@ -48,6 +48,10 @@ type fakeComfy struct {
 	jobsCalls int
 	// startOnDelete makes a queue delete find the prompt already started: it moves to running instead.
 	startOnDelete bool
+	// onCancel runs (with the lock held) after each jobs cancel call that answered.
+	onCancel func(f *fakeComfy)
+	// log has every queue delete and interrupt in order, as "delete:<id>" and "interrupt:<id>".
+	log []string
 }
 
 func newFake(t *testing.T) *fakeComfy {
@@ -159,6 +163,7 @@ func (f *fakeComfy) queue(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		for _, id := range body.Delete {
 			f.deleted = append(f.deleted, id)
+			f.log = append(f.log, "delete:"+id)
 			if f.startOnDelete && containsString(f.pending, id) {
 				f.running = id
 			}
@@ -189,6 +194,7 @@ func (f *fakeComfy) interrupt(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.interrupted = append(f.interrupted, body.PromptID)
+	f.log = append(f.log, "interrupt:"+body.PromptID)
 	if f.dropInterrupts > 0 {
 		// Like a real server that hasn't handed the prompt to its executor yet.
 		f.dropInterrupts--
@@ -227,6 +233,9 @@ func (f *fakeComfy) cancelJob(w http.ResponseWriter, r *http.Request) {
 		} else {
 			f.running = ""
 		}
+	}
+	if f.onCancel != nil {
+		f.onCancel(f)
 	}
 	_ = json.NewEncoder(w).Encode(map[string]bool{"cancelled": cancelled})
 }

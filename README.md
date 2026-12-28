@@ -111,7 +111,7 @@ Core calls go to the `/api` paths (`/api/prompt`, `/api/queue` and so on), which
 | `QueuePrompt` | `POST /api/prompt` |
 | `Queue`, `DeleteFromQueue`, `ClearQueue` | `/api/queue` |
 | `Interrupt` | `POST /api/interrupt` |
-| `CancelPrompt` | `POST /api/jobs/{id}/cancel`, or `/api/queue` and `/api/interrupt` on older servers |
+| `CancelPrompt`, `CancelPrompts` | `POST /api/jobs/{id}/cancel`, or `/api/queue` and `/api/interrupt` on older servers |
 | `History`, `HistoryFor`, `DeleteHistory`, `ClearHistory` | `/api/history` |
 | `View`, `Download`, `ViewURL` | `GET /api/view` |
 | `UploadImage`, `UploadMask` | `/api/upload/image`, `/api/upload/mask` |
@@ -130,6 +130,14 @@ cancelled, err := c.CancelPrompt(ctx, promptID)
 ```
 
 `CancelPrompt` stops a prompt whether it's waiting or running, on any server. It uses the jobs API's cancel call where the server has it (0.26.0 on). Older servers get a queue delete plus an interrupt by id, which only stops that prompt from 0.3.57 on. A 404 or 405 from the jobs call (for a UUID prompt id) switches the client to the older calls for good. On servers that check the id, a running prompt is waited on: the call returns once the server no longer lists it as running, resending the cancel meanwhile, for up to about 5s. A node that never checks for interrupts can make it take the full 5s. A finished or unknown id gives `false`, not an error. An error doesn't mean nothing was cancelled, since a later step can fail after an earlier one went through. To stop a prompt started with `Run`, cancel the context you passed to `Run` instead; it cleans up the same way.
+
+To cancel several at once:
+
+```go
+cancelled, err := c.CancelPrompts(ctx, ids...)
+```
+
+`CancelPrompts` returns the ids that had something to cancel. It goes through `CancelPrompt` for each one, pending prompts first in the order they would run and a running one last, so stopping one doesn't hand the worker to another prompt from the list. ComfyUI's batch call (`CancelJobs`) only says whether any of them was cancelled, so it isn't used here. It stops at the first error and returns what it cancelled before that.
 
 ## Jobs
 
@@ -180,7 +188,7 @@ The headers go on every request, including the websocket upgrade. A path prefix 
 ## Compatibility
 
 - Go 1.23 or newer.
-- Tested in CI against ComfyUI v0.50.0 running on CPU: upload, run, websocket events, download, a rejected prompt, and cancelling a run while it runs or waits in the queue, with and without the websocket, an interrupt from another client (the prompt is interrupted or dropped, other prompts keep running), the jobs API (listing, paging, single jobs and cancelling) and `CancelPrompt` on both the jobs API and the older calls.
+- Tested in CI against ComfyUI v0.50.0 running on CPU: upload, run, websocket events, download, a rejected prompt, and cancelling a run while it runs or waits in the queue, with and without the websocket, an interrupt from another client (the prompt is interrupted or dropped, other prompts keep running), the jobs API (listing, paging, single jobs and cancelling) and `CancelPrompt` and `CancelPrompts` on both the jobs API and the older calls.
 
 ## License
 

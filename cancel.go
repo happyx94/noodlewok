@@ -3,6 +3,8 @@ package noodlewok
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sort"
 )
 
 // jobsCancel values: whether the server has POST /api/jobs/{id}/cancel.
@@ -105,4 +107,93 @@ func (c *Client) stopRunning(base context.Context, id string, again func(context
 		}
 		_ = again(ctx)
 	}
+}
+
+// CancelPrompts cancels several prompts, pending or running, on any server version, and returns the ids that had
+// something to cancel, in the order given. Finished and unknown ids are left out, not errors. Repeated ids count
+// once.
+//
+// Each id goes through [Client.CancelPrompt], so every cancel is checked on the server for that id alone (on
+// ComfyUI 0.26.0 and newer) and a running prompt is waited on the same way. ComfyUI's batch call
+// (POST /api/jobs/cancel, see [Client.CancelJobs]) only answers whether any of the ids was cancelled, which is why
+// this doesn't use it: if you don't need to know which ones, CancelJobs is a single request.
+//
+// The order is picked from one /api/queue snapshot: pending prompts first, in the order they would run, then ids the
+// snapshot didn't list, then a running one last, so stopping one doesn't hand the worker to another prompt from
+// the list. If the queue moves after the snapshot, a listed prompt can still start; it's then cancelled as running.
+//
+// An empty id is an error before any request. If the queue snapshot fails, that error is returned as is.
+// Otherwise it stops at the first failed cancel and returns the ids cancelled before it, with the error naming
+// the id it failed on. As with CancelPrompt, an error doesn't prove that id wasn't cancelled.
+func (c *Client) CancelPrompts(ctx context.Context, ids ...string) ([]string, error) {
+	seen := make(map[string]bool, len(ids))
+	var uniq []string
+	for _, id := range ids {
+		if id == "" {
+			return nil, errors.New("noodlewok: empty prompt id")
+		}
+		if !seen[id] {
+			seen[id] = true
+			uniq = append(uniq, id)
+		}
+	}
+	if len(uniq) == 0 {
+		return []string{}, nil
+	}
+	q, err := c.Queue(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cancelled := make(map[string]bool, len(uniq))
+	for _, id := range cancelOrder(q, uniq) {
+		ok, err := c.CancelPrompt(ctx, id)
+		if err != nil {
+			return inOrder(uniq, cancelled), fmt.Errorf("cancel %s: %w", id, err)
+		}
+		if ok {
+			cancelled[id] = true
+		}
+	}
+	return inOrder(uniq, cancelled), nil
+}
+
+// cancelOrder sorts ids for CancelPrompts: pending in queue order, then ids the snapshot doesn't list, then
+// running ones.
+func cancelOrder(q *QueueState, ids []string) []string {
+	want := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		want[id] = true
+	}
+	out := make([]string, 0, len(ids))
+	placed := make(map[string]bool, len(ids))
+	// ComfyUI sends the pending list in heap order, not run order; the lowest number runs first.
+	pending := append([]QueueItem(nil), q.Pending...)
+	sort.SliceStable(pending, func(i, j int) bool { return pending[i].Number < pending[j].Number })
+	for _, it := range pending {
+		if want[it.PromptID] && !placed[it.PromptID] {
+			placed[it.PromptID] = true
+			out = append(out, it.PromptID)
+		}
+	}
+	var running []string
+	for _, id := range ids {
+		switch {
+		case placed[id]:
+		case q.running(id):
+			running = append(running, id)
+		default:
+			out = append(out, id)
+		}
+	}
+	return append(out, running...)
+}
+
+func inOrder(ids []string, keep map[string]bool) []string {
+	out := []string{}
+	for _, id := range ids {
+		if keep[id] {
+			out = append(out, id)
+		}
+	}
+	return out
 }
