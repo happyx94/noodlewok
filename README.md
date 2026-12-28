@@ -116,8 +116,33 @@ The socket closes when `ctx` ends or you call `Close`. The server keeps one sock
 | `SystemStats` | `/system_stats` |
 | `ModelFolders`, `Models`, `Embeddings` | `/models`, `/embeddings` |
 | `Free` | `POST /free` |
+| `Jobs`, `Job`, `CancelJob`, `CancelJobs` | `/api/jobs` |
 
 Responses that vary a lot between servers and custom nodes (`ObjectInfo`, history `Raw`, node outputs) come back as `json.RawMessage`.
+
+## Jobs
+
+ComfyUI 0.6.0 added a jobs API that lists queued, running and finished prompts in one place, with filters and paging. The job id is the prompt id.
+
+```go
+page, err := c.Jobs(ctx, &noodlewok.JobsQuery{
+	Status: []noodlewok.JobStatus{noodlewok.JobPending, noodlewok.JobInProgress},
+	Limit:  20,
+})
+if err != nil {
+	log.Fatal(err)
+}
+for _, j := range page.Jobs {
+	fmt.Println(j.ID, j.Status, j.Created)
+}
+
+j, err := c.Job(ctx, promptID) // nil if the server doesn't know the id
+ok, err := c.CancelJob(ctx, promptID)
+```
+
+`Job` adds outputs for finished jobs, and `Files` lists them like a history entry does. `CancelJob` and `CancelJobs` interrupt a running job or take a pending one off the queue; a finished or unknown id gives `false`, not an error. `CancelJobs` only takes lowercase UUIDs, like the server, and checks them before sending.
+
+Versions: the list and single-job calls need ComfyUI 0.6.0 or newer, the `cancelled` status 0.9.0 (older servers call those jobs failed) and the cancel calls 0.26.0. On an older server the calls fail with an error matching `ErrJobsUnsupported`.
 
 ## Auth and proxies
 
@@ -133,7 +158,7 @@ The headers go on every request, including the websocket upgrade. A path prefix 
 ## Compatibility
 
 - Go 1.23 or newer.
-- Tested in CI against ComfyUI v0.50.0 running on CPU: upload, run, websocket events, download, a rejected prompt, and cancelling a run while it runs or waits in the queue, with and without the websocket, and an interrupt from another client (the prompt is interrupted or dropped, other prompts keep running).
+- Tested in CI against ComfyUI v0.50.0 running on CPU: upload, run, websocket events, download, a rejected prompt, and cancelling a run while it runs or waits in the queue, with and without the websocket, an interrupt from another client (the prompt is interrupted or dropped, other prompts keep running), and the jobs API: listing, paging, single jobs and cancelling.
 
 ## License
 

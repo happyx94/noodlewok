@@ -2,8 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, jobs-api]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -96,6 +97,10 @@ jobs:
           grep -q -- "--- PASS: TestIntegrationPollingRunCancelInterruptsRunning" it.log
           grep -q -- "--- PASS: TestIntegrationPollingRunCancelWhilePending" it.log
           grep -q -- "--- PASS: TestIntegrationPollingRunInterruptedElsewhere" it.log
+          grep -q -- "--- PASS: TestIntegrationJobsLifecycle" it.log
+          grep -q -- "--- PASS: TestIntegrationJobCancelRunning" it.log
+          grep -q -- "--- PASS: TestIntegrationJobCancelBatch" it.log
+          grep -q -- "--- PASS: TestIntegrationJobNotFound" it.log
       - name: Server log
         if: always()
         run: tail -n 200 comfyui.log || true
