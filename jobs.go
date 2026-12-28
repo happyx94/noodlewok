@@ -12,11 +12,6 @@ import (
 	"time"
 )
 
-// ErrJobsUnsupported means the server doesn't have the jobs API, or the part of it that was called. /api/jobs
-// and /api/jobs/{id} need ComfyUI 0.6.0 or newer; the cancel calls need 0.26.0 or newer. The error also wraps
-// the *[HTTPError] the server sent.
-var ErrJobsUnsupported = errors.New("noodlewok: server doesn't support this jobs API call")
-
 // JobStatus is a job's state in the jobs API.
 type JobStatus string
 
@@ -49,9 +44,9 @@ type JobsQuery struct {
 	SortBy JobSort
 	// Ascending sorts oldest or shortest first. The default is newest or longest first.
 	Ascending bool
-	// Limit caps the page size. 0 means no limit.
+	// Limit caps the page size. 0 or less means no limit.
 	Limit int
-	// Offset skips this many jobs.
+	// Offset skips this many jobs. 0 or less starts at the first.
 	Offset int
 }
 
@@ -71,7 +66,8 @@ type JobPage struct {
 type Job struct {
 	ID     string
 	Status JobStatus
-	// Priority is the queue number. Prompts queued at the front get negative numbers.
+	// Priority is the queue number, the same as [QueueItem.Number]. Prompts queued at the front get negative
+	// numbers.
 	Priority int64
 	Created  time.Time
 	// Started and Ended come from the history messages, so they are only set once the job has finished.
@@ -213,7 +209,7 @@ func (c *Client) Job(ctx context.Context, id string) (*Job, error) {
 	if id == "" {
 		return nil, errors.New("noodlewok: empty job id")
 	}
-	data, err := c.do(ctx, http.MethodGet, []string{"api", "jobs", id}, nil, nil, jobsError)
+	data, err := c.do(ctx, http.MethodGet, []string{"api", "jobs", id}, nil, nil, jobError)
 	var he *HTTPError
 	if errors.As(err, &he) && he.StatusCode == http.StatusNotFound && !errors.Is(err, ErrJobsUnsupported) {
 		return nil, nil
@@ -242,7 +238,8 @@ func (c *Client) CancelJob(ctx context.Context, id string) (bool, error) {
 // CancelJobs cancels several jobs in one call (POST /api/jobs/cancel, ComfyUI 0.26.0+). It reports whether any
 // of them was running or pending. The server only takes canonical lowercase UUIDs and refuses the whole batch
 // otherwise, so ids are checked here first and nothing is sent if one is malformed. With no ids it returns false
-// without a request.
+// without a request. Ids that aren't UUIDs (older servers took any prompt id) can still go one at a time to
+// [Client.CancelJob], which doesn't check them.
 func (c *Client) CancelJobs(ctx context.Context, ids ...string) (bool, error) {
 	if len(ids) == 0 {
 		return false, nil
@@ -296,21 +293,22 @@ func isJobID(s string) bool {
 	return true
 }
 
-// jobsError marks answers from servers without the route. They answer 405 (the path matches another route or
-// the static file handler) or a 404 that isn't the jobs API's own JSON {"error": ...}.
+// jobsError marks answers from servers without the route: 405 when the path matches another route, or 404 from
+// the static file handler. The jobs API itself never sends either for these calls.
 func jobsError(code int, body []byte) error {
 	err := httpError(code, body)
-	_, hasError := obj(body)["error"]
-	if code == http.StatusMethodNotAllowed || code == http.StatusNotFound && !hasError {
+	if code == http.StatusMethodNotAllowed || code == http.StatusNotFound {
 		return &jobsUnsupported{err.(*HTTPError)}
 	}
 	return err
 }
 
-type jobsUnsupported struct{ http *HTTPError }
-
-func (e *jobsUnsupported) Error() string {
-	return ErrJobsUnsupported.Error() + " (" + e.http.Message + ")"
+// jobError is jobsError for GET /api/jobs/{id}, where the jobs API answers an unknown id with a 404 and
+// {"error": "Job not found"}. Only that 404 stays a plain HTTP error, so a proxy's JSON 404 still reads as
+// unsupported.
+func jobError(code int, body []byte) error {
+	if code == http.StatusNotFound && str(obj(body)["error"]) == "Job not found" {
+		return httpError(code, body)
+	}
+	return jobsError(code, body)
 }
-
-func (e *jobsUnsupported) Unwrap() []error { return []error{ErrJobsUnsupported, e.http} }

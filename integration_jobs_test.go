@@ -42,7 +42,7 @@ func TestIntegrationJobsLifecycle(t *testing.T) {
 	}
 
 	// The sleep job holds the queue long enough to see the second one wait behind it.
-	sleeper, err := c.QueuePrompt(ctx, sleepWorkflow(t, 6), nil)
+	sleeper, err := c.QueuePrompt(ctx, sleepWorkflow(t, 12), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

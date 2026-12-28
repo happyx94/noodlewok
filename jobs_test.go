@@ -311,3 +311,22 @@ func TestJobsUnsupported(t *testing.T) {
 		t.Errorf("500 read as unsupported: %v", err)
 	}
 }
+
+func TestJobsProxyNotFound(t *testing.T) {
+	// A proxy in front of an old server may answer 404 with its own JSON error. Only the jobs API's
+	// "Job not found" means an unknown id.
+	c, _ := newJobsFake(t, func(w http.ResponseWriter, r *http.Request, _ string) {
+		w.WriteHeader(404)
+		io.WriteString(w, `{"error": "Not Found"}`)
+	})
+	ctx := context.Background()
+	if _, err := c.Jobs(ctx, nil); !errors.Is(err, ErrJobsUnsupported) {
+		t.Errorf("Jobs: %v", err)
+	}
+	if j, err := c.Job(ctx, jobDone); !errors.Is(err, ErrJobsUnsupported) || j != nil {
+		t.Errorf("Job: %+v %v", j, err)
+	}
+	if _, err := c.CancelJob(ctx, jobDone); !errors.Is(err, ErrJobsUnsupported) {
+		t.Errorf("CancelJob: %v", err)
+	}
+}

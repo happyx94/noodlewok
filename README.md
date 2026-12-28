@@ -137,7 +137,18 @@ for _, j := range page.Jobs {
 }
 
 j, err := c.Job(ctx, promptID) // nil if the server doesn't know the id
-ok, err := c.CancelJob(ctx, promptID)
+if err != nil {
+	log.Fatal(err)
+}
+if j != nil {
+	fmt.Println(j.Status, len(j.Files()))
+}
+
+cancelled, err := c.CancelJob(ctx, promptID)
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Println("cancelled:", cancelled)
 ```
 
 `Job` adds outputs for finished jobs, and `Files` lists them like a history entry does. `CancelJob` and `CancelJobs` interrupt a running job or take a pending one off the queue; a finished or unknown id gives `false`, not an error. `CancelJobs` only takes lowercase UUIDs, like the server, and checks them before sending.
