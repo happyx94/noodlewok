@@ -91,7 +91,8 @@ jobs:
           grep -q -- "--- PASS: TestIntegrationRunCancelWhilePending" it.log
           grep -q -- "--- PASS: TestIntegrationRunCancelAnyTime" it.log
           grep -q -- "--- PASS: TestIntegrationRunCancelDuringQueueRequest" it.log
-          grep -q -- "--- PASS: TestIntegrationRunLateQueueRequest" it.log
+          grep -q -- "--- PASS: TestIntegrationRunLateQueueRequest/jobs_API" it.log
+          grep -q -- "--- PASS: TestIntegrationRunLateQueueRequest/old_calls" it.log
           grep -q -- "--- PASS: TestIntegrationEventsCloseOnCancel" it.log
           grep -q -- "--- PASS: TestIntegrationPollingRunCompletes" it.log
           grep -q -- "--- PASS: TestIntegrationPollingRunCancelInterruptsRunning" it.log
@@ -101,6 +102,8 @@ jobs:
           grep -q -- "--- PASS: TestIntegrationJobCancelRunning" it.log
           grep -q -- "--- PASS: TestIntegrationJobCancelBatch" it.log
           grep -q -- "--- PASS: TestIntegrationJobNotFound" it.log
+          grep -q -- "--- PASS: TestIntegrationCancelPrompt/jobs_API" it.log
+          grep -q -- "--- PASS: TestIntegrationCancelPrompt/old_calls" it.log
       - name: No unprefixed routes used
         run: |
           if grep -n "without the /api prefix" comfyui.log; then echo "the client called a deprecated unprefixed route"; exit 1; fi

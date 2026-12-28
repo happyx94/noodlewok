@@ -38,6 +38,16 @@ type fakeComfy struct {
 	noWS        bool
 	// onPrompt runs (in its own goroutine) after /prompt accepted a prompt.
 	onPrompt func(f *fakeComfy, id string, sock *fakeSock)
+	// jobsCancel turns on POST /api/jobs/{id}/cancel (ComfyUI 0.26.0+). Off, the route 404s like on an old
+	// server.
+	jobsCancel bool
+	// jobsCancelStatus, when set, is the status every jobs cancel call answers with.
+	jobsCancelStatus int
+	// cancels lists the ids sent to the jobs cancel call, and jobsCalls counts every call, 404s included.
+	cancels   []string
+	jobsCalls int
+	// startOnDelete makes a queue delete find the prompt already started: it moves to running instead.
+	startOnDelete bool
 }
 
 func newFake(t *testing.T) *fakeComfy {
@@ -53,6 +63,7 @@ func newFake(t *testing.T) *fakeComfy {
 		f.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{"system": map[string]any{"comfyui_version": v}, "devices": []any{}})
 	})
+	mux.HandleFunc("/api/jobs/", f.cancelJob)
 	mux.HandleFunc("/api/history/", f.historyOne)
 	mux.HandleFunc("/api/history", f.historyAll)
 	f.srv = httptest.NewServer(mux)
@@ -148,6 +159,9 @@ func (f *fakeComfy) queue(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		for _, id := range body.Delete {
 			f.deleted = append(f.deleted, id)
+			if f.startOnDelete && containsString(f.pending, id) {
+				f.running = id
+			}
 			f.removePending(id)
 		}
 		if body.Clear {
@@ -183,6 +197,47 @@ func (f *fakeComfy) interrupt(w http.ResponseWriter, r *http.Request) {
 	if f.running != "" && (body.PromptID == "" || body.PromptID == f.running) {
 		f.running = ""
 	}
+}
+
+// cancelJob is the jobs API's cancel: a pending prompt leaves the queue, a running one is interrupted only if it's
+// still the one running.
+func (f *fakeComfy) cancelJob(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.jobsCalls++
+	id, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/jobs/"), "/cancel")
+	if !f.jobsCancel || !ok || r.Method != http.MethodPost || id == "" || strings.Contains(id, "/") {
+		http.NotFound(w, r)
+		return
+	}
+	if f.jobsCancelStatus != 0 {
+		http.Error(w, "upstream hiccup", f.jobsCancelStatus)
+		return
+	}
+	f.cancels = append(f.cancels, id)
+	cancelled := false
+	switch {
+	case containsString(f.pending, id):
+		f.removePending(id)
+		cancelled = true
+	case f.running == id:
+		cancelled = true
+		if f.dropInterrupts > 0 {
+			f.dropInterrupts--
+		} else {
+			f.running = ""
+		}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]bool{"cancelled": cancelled})
+}
+
+func containsString(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *fakeComfy) historyOne(w http.ResponseWriter, r *http.Request) {

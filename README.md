@@ -63,7 +63,7 @@ for _, out := range h.FilesOfKind("images") {
 - `*ExecutionInterrupted` when the prompt is interrupted
 - `*PromptLost` if the prompt vanishes from the queue without history
 
-If the run ends early (the context is cancelled, `OnEvent` returns an error) the prompt is taken off the queue. If it's already running it gets interrupted by its prompt id, and only after checking it's the one running. Recent servers also check the id on their side. Older ones don't, so there's a small window where a job that just started could be hit. Single failed history or queue checks (a timeout, a 5xx from a proxy) are retried. If the queue request failed or was cancelled before its reply came back, the prompt may still reach the server. Cleanup checks for it twice, at about 0.3s and again at about 0.6s or later. A prompt that shows up in the queue after that can still run. A 4xx answer means the request was turned away, so cleanup makes one quick pass instead. Either way cleanup gives up after about 10s if the server stops answering.
+If the run ends early (the context is cancelled, `OnEvent` returns an error) the prompt is cancelled on the server. On ComfyUI 0.26.0 and newer that's the jobs API's cancel call, which the server checks and acts on in one step. On older servers the prompt is taken off the queue, and if it's already running it gets interrupted by its prompt id, only after checking it's the one running. Servers from 0.3.57 on also check the id on their side. Older ones don't, so there's a small window where a job that just started could be hit. Single failed history or queue checks (a timeout, a 5xx from a proxy) are retried. If the queue request failed or was cancelled before its reply came back, the prompt may still reach the server. Cleanup checks for it twice, at about 0.3s and again at about 0.6s or later. A prompt that shows up in the queue after that can still run. A 4xx answer means the request was turned away, so cleanup makes one quick pass instead. Either way cleanup gives up after about 10s if the server stops answering.
 
 Node ids are strings from the exported file. When you don't want to hard-code them, `NodesOfClass("KSampler")` and `NodesTitled("Positive")` look them up. Titles come from `_meta.title`, so renaming a node in the editor gives it a stable handle. `Set` returns a new workflow and leaves the old one alone. Numbers are kept as written, so seeds up to `math.MaxUint64` survive a round trip.
 
@@ -111,6 +111,7 @@ Core calls go to the `/api` paths (`/api/prompt`, `/api/queue` and so on), which
 | `QueuePrompt` | `POST /api/prompt` |
 | `Queue`, `DeleteFromQueue`, `ClearQueue` | `/api/queue` |
 | `Interrupt` | `POST /api/interrupt` |
+| `CancelPrompt` | `POST /api/jobs/{id}/cancel`, or `/api/queue` and `/api/interrupt` on older servers |
 | `History`, `HistoryFor`, `DeleteHistory`, `ClearHistory` | `/api/history` |
 | `View`, `Download`, `ViewURL` | `GET /api/view` |
 | `UploadImage`, `UploadMask` | `/api/upload/image`, `/api/upload/mask` |
@@ -121,6 +122,14 @@ Core calls go to the `/api` paths (`/api/prompt`, `/api/queue` and so on), which
 | `Jobs`, `Job`, `CancelJob`, `CancelJobs` | `/api/jobs` |
 
 Responses that vary a lot between servers and custom nodes (`ObjectInfo`, history `Raw`, node outputs) come back as `json.RawMessage`.
+
+## Cancelling a prompt
+
+```go
+cancelled, err := c.CancelPrompt(ctx, promptID)
+```
+
+`CancelPrompt` stops a prompt whether it's waiting or running, on any server. It uses the jobs API's cancel call where the server has it (0.26.0 on). Older servers get a queue delete plus an interrupt by id, which only stops that prompt from 0.3.57 on. A 404 or 405 from the jobs call (for a UUID prompt id) switches the client to the older calls for good. On servers that check the id, a running prompt is waited on: the call returns once the server no longer lists it as running, resending the cancel meanwhile, for up to about 5s. A node that never checks for interrupts can make it take the full 5s. A finished or unknown id gives `false`, not an error. An error doesn't mean nothing was cancelled, since a later step can fail after an earlier one went through. To stop a prompt started with `Run`, cancel the context you passed to `Run` instead; it cleans up the same way.
 
 ## Jobs
 
@@ -171,7 +180,7 @@ The headers go on every request, including the websocket upgrade. A path prefix 
 ## Compatibility
 
 - Go 1.23 or newer.
-- Tested in CI against ComfyUI v0.50.0 running on CPU: upload, run, websocket events, download, a rejected prompt, and cancelling a run while it runs or waits in the queue, with and without the websocket, an interrupt from another client (the prompt is interrupted or dropped, other prompts keep running), and the jobs API: listing, paging, single jobs and cancelling.
+- Tested in CI against ComfyUI v0.50.0 running on CPU: upload, run, websocket events, download, a rejected prompt, and cancelling a run while it runs or waits in the queue, with and without the websocket, an interrupt from another client (the prompt is interrupted or dropped, other prompts keep running), the jobs API (listing, paging, single jobs and cancelling) and `CancelPrompt` on both the jobs API and the older calls.
 
 ## License
 

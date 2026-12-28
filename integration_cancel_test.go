@@ -392,3 +392,107 @@ func TestIntegrationRunCancelDuringQueueRequest(t *testing.T) {
 		})
 	}
 }
+
+// CancelPrompt drops a pending prompt without touching the one in front of it and stops a running one. Finished
+// and unknown ids give false. It also stops a prompt cancelled the moment the server lists it as running, when
+// a single interrupt can be dropped. The legacy variant forces the path older servers take (queue delete plus a
+// targeted interrupt).
+func TestIntegrationCancelPrompt(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		name := "jobs API"
+		if legacy {
+			name = "old calls"
+		}
+		t.Run(name, func(t *testing.T) {
+			c := itClient(t)
+			needSleepNode(t, c)
+			settle(t, c)
+			defer settle(t, c)
+			if legacy {
+				c.jobsCancel.Store(cancelLegacy)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+
+			blocker, err := c.QueuePrompt(ctx, sleepWorkflow(t, 120), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			waiting, err := c.QueuePrompt(ctx, sleepWorkflow(t, 1), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitUntil(t, 30*time.Second, "the blocker to be listed as running", func(ctx context.Context) (bool, error) {
+				q, err := c.Queue(ctx)
+				return err == nil && q.running(blocker.PromptID), err
+			})
+
+			ok, err := c.CancelPrompt(ctx, waiting.PromptID)
+			if err != nil || !ok {
+				t.Fatalf("cancel pending: %v %v", ok, err)
+			}
+			time.Sleep(2 * time.Second)
+			q, err := c.Queue(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if q.has(waiting.PromptID) || !q.running(blocker.PromptID) {
+				t.Fatalf("after cancelling the pending prompt: %+v", q)
+			}
+			if h, err := c.HistoryFor(ctx, blocker.PromptID); err != nil || h != nil {
+				t.Fatalf("cancelling the pending prompt stopped the running one: %+v %v", h, err)
+			}
+
+			ok, err = c.CancelPrompt(ctx, blocker.PromptID)
+			if err != nil || !ok {
+				t.Fatalf("cancel running: %v %v", ok, err)
+			}
+			if q, err := c.Queue(ctx); err != nil || q.running(blocker.PromptID) {
+				t.Fatalf("still running after CancelPrompt returned: %+v %v", q, err)
+			}
+			waitUntil(t, 20*time.Second, "an interrupted history entry", interruptedInHistory(c, blocker.PromptID))
+			if legacy && c.jobsCancel.Load() != cancelLegacy {
+				t.Errorf("legacy path switched to the jobs API")
+			}
+			if !legacy && c.jobsCancel.Load() != cancelJobsAPI {
+				t.Errorf("server's jobs cancel call wasn't used")
+			}
+
+			if ok, err := c.CancelPrompt(ctx, blocker.PromptID); err != nil || ok {
+				t.Errorf("cancel finished prompt: %v %v", ok, err)
+			}
+			if ok, err := c.CancelPrompt(ctx, newUUID()); err != nil || ok {
+				t.Errorf("cancel unknown prompt: %v %v", ok, err)
+			}
+			if h, err := c.HistoryFor(ctx, waiting.PromptID); err != nil || h != nil {
+				t.Errorf("cancelled pending prompt ran anyway: %+v %v", h, err)
+			}
+
+			// Right as it starts.
+			fresh, err := c.QueuePrompt(ctx, sleepWorkflow(t, 60), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pollCtx, stopPoll := context.WithTimeout(ctx, 30*time.Second)
+			for {
+				if q, err := c.Queue(pollCtx); err == nil && q.running(fresh.PromptID) {
+					break
+				}
+				if pollCtx.Err() != nil {
+					stopPoll()
+					t.Fatal("the fresh prompt never started")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			stopPoll()
+			ok, err = c.CancelPrompt(ctx, fresh.PromptID)
+			if err != nil || !ok {
+				t.Fatalf("cancel right as it starts: %v %v", ok, err)
+			}
+			if q, err := c.Queue(ctx); err != nil || q.running(fresh.PromptID) {
+				t.Fatalf("still running after CancelPrompt returned: %+v %v", q, err)
+			}
+			waitUntil(t, 20*time.Second, "an interrupted history entry", interruptedInHistory(c, fresh.PromptID))
+		})
+	}
+}

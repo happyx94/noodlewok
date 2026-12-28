@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -44,15 +45,21 @@ func (rt *lateQueueRequest) RoundTrip(req *http.Request) (*http.Response, error)
 		rt.cancel()
 		return nil, context.Canceled
 	}
-	if req.URL.Path != "/api/queue" && req.URL.Path != "/api/interrupt" {
+	jobsCancel := strings.HasPrefix(req.URL.Path, "/api/jobs/") && strings.HasSuffix(req.URL.Path, "/cancel")
+	if req.URL.Path != "/api/queue" && req.URL.Path != "/api/interrupt" && !jobsCancel {
 		return rt.base.RoundTrip(req)
 	}
 	resp, err := rt.base.RoundTrip(req)
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	rt.log = append(rt.log, req.Method+" "+req.URL.Path)
-	if req.Method == http.MethodGet && req.URL.Path == "/api/queue" && rt.held != nil && !rt.delivered {
-		// Cleanup's first check is done. Land the held request now, before cleanup gets this answer, so it is
+	if jobsCancel {
+		rt.log = append(rt.log, "POST /api/jobs/ID/cancel")
+	} else {
+		rt.log = append(rt.log, req.Method+" "+req.URL.Path)
+	}
+	firstPassDone := jobsCancel || req.Method == http.MethodGet && req.URL.Path == "/api/queue"
+	if firstPassDone && rt.held != nil && !rt.delivered {
+		// Cleanup's first pass is done. Land the held request now, before cleanup gets this answer, so it is
 		// on the server when the second pass starts.
 		rt.delivered = true
 		late, lerr := http.NewRequestWithContext(context.Background(), http.MethodPost, rt.held.URL.String(),
@@ -73,8 +80,21 @@ func (rt *lateQueueRequest) RoundTrip(req *http.Request) (*http.Response, error)
 
 // A queue request that reaches the server after cleanup's first pass must still be taken off the queue by the
 // second pass: it never runs, no interrupt goes out (it was never running), and the prompt in front of it keeps
-// running.
+// running. With the jobs API each pass is one cancel call; the old calls are a delete and a queue check.
 func TestIntegrationRunLateQueueRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		legacy bool
+		want   string
+	}{
+		{"jobs API", false, "[POST /api/jobs/ID/cancel late prompt POST /api/jobs/ID/cancel GET /api/queue]"},
+		{"old calls", true, "[POST /api/queue GET /api/queue late prompt POST /api/queue GET /api/queue]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { lateQueueRequestCase(t, tc.legacy, tc.want) })
+	}
+}
+
+func lateQueueRequestCase(t *testing.T, legacy bool, want string) {
 	base := itClient(t)
 	needSleepNode(t, base)
 	settle(t, base)
@@ -97,6 +117,9 @@ func TestIntegrationRunLateQueueRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if legacy {
+		c.jobsCancel.Store(cancelLegacy)
+	}
 	id := newUUID()
 	if _, err := c.Run(ctx, sleepWorkflow(t, 1), &RunOptions{PromptID: id}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("want context.Canceled, got %v", err)
@@ -111,7 +134,7 @@ func TestIntegrationRunLateQueueRequest(t *testing.T) {
 			status, sendErr, log)
 	}
 	// One pass, the late request, then the second pass. Nothing else, and in particular no interrupt.
-	if want := "[POST /api/queue GET /api/queue late prompt POST /api/queue GET /api/queue]"; log != want {
+	if log != want {
 		t.Errorf("cleanup requests %s, want %s", log, want)
 	}
 

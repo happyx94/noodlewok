@@ -95,12 +95,12 @@ func (e *PromptLost) Error() string {
 	return "noodlewok: prompt " + e.PromptID + " is no longer queued and has no history"
 }
 
-// ErrUnexpectedResponse wraps responses this package couldn't make sense of.
 // ErrJobsUnsupported means the server doesn't have the jobs API, or the part of it that was called. /api/jobs
 // and /api/jobs/{id} need ComfyUI 0.6.0 or newer; the cancel calls need 0.26.0 or newer. The error also wraps
 // the *[HTTPError] the server sent.
 var ErrJobsUnsupported = errors.New("noodlewok: server doesn't support this jobs API call")
 
+// ErrUnexpectedResponse wraps responses this package couldn't make sense of.
 var ErrUnexpectedResponse = errors.New("noodlewok: unexpected response")
 
 func unexpected(format string, a ...any) error {

@@ -159,7 +159,8 @@ type RunOptions struct {
 // stall it.
 //
 // If the run ends early (ctx is done, OnEvent returned an error, a network error) the prompt is removed from the
-// queue, or interrupted if it's the one running, best effort. That cleanup can delay the return by a few
+// queue, or interrupted if it's the one running, best effort (one jobs cancel call on ComfyUI 0.26.0+, see
+// [Client.CancelPrompt]). That cleanup can delay the return by a few
 // seconds, at most about 10s if the server stops answering. Single failed history or queue checks (a timeout,
 // a 5xx from a proxy) are retried before the run gives up.
 //
@@ -482,12 +483,14 @@ func transient(ctx context.Context, err error) bool {
 		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)
 }
 
-// cleanUp takes the prompt off the queue, and interrupts it only if it's the one running. Older servers ignore
-// prompt_id on /interrupt and stop whatever runs, so a blind interrupt could hit someone else's job. It runs
-// even when ctx is already done. When the queue request may still be landing on the server, it waits a moment
-// first and checks once more afterwards. On servers that honor prompt_id it resends the interrupt while the
-// prompt is still listed as running; older servers get a single interrupt. All of it stops after
-// cleanupBudget, so a server that stops answering can't hold up the return for long.
+// cleanUp cancels the prompt. On servers with the jobs cancel call (ComfyUI 0.26.0+) that's one call the server
+// checks itself, resent while the prompt is still listed as running. Otherwise it takes the prompt off the queue,
+// and interrupts it only if it's the one running: older servers ignore prompt_id on /interrupt and stop whatever
+// runs, so a blind interrupt could hit someone else's job. On servers that honor prompt_id it resends the
+// interrupt while the prompt is still listed as running; older servers get a single interrupt. It runs even when
+// ctx is already done. When the queue request may still be landing on the server, it waits a moment first and
+// checks once more afterwards. All of it stops after cleanupBudget, so a server that stops answering can't hold
+// up the return for long.
 func (c *Client) cleanUp(ctx context.Context, id string, queueUnsure bool) {
 	dctx, cancelAll := context.WithTimeout(context.WithoutCancel(ctx), cleanupBudget)
 	defer cancelAll()
@@ -506,6 +509,25 @@ func (c *Client) cleanUp(ctx context.Context, id string, queueUnsure bool) {
 		}
 		if dctx.Err() != nil {
 			return
+		}
+		if c.jobsCancel.Load() != cancelLegacy {
+			ok := false
+			err := call(func(cctx context.Context) error {
+				var err error
+				ok, err = c.CancelJob(cctx, id)
+				return err
+			})
+			if err == nil {
+				c.jobsCancel.Store(cancelJobsAPI)
+				if ok {
+					c.stopRunning(dctx, id, func(cctx context.Context) error { _, err := c.CancelJob(cctx, id); return err })
+				}
+				continue
+			}
+			if errors.Is(err, ErrJobsUnsupported) && isJobID(id) {
+				c.jobsCancel.Store(cancelLegacy)
+			}
+			// Otherwise (a timeout, a 5xx from a proxy) fall back to the older calls for this round.
 		}
 		_ = call(func(cctx context.Context) error { return c.DeleteFromQueue(cctx, id) })
 		running := false

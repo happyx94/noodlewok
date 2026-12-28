@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0 (2026-12-28)
+
+- New `CancelPrompt` stops a pending or running prompt on any server. On ComfyUI 0.26.0 and newer it uses `POST /api/jobs/{id}/cancel`, which the server checks and acts on in one step, so it can't hit another prompt that started in between. Older servers get a queue delete plus an interrupt by id, only if `/api/queue` lists the prompt as running. On servers that check the id (0.26.0 on, or 0.3.57 on with the older calls) it waits for a running prompt to stop, resending the cancel meanwhile, for up to about 5s.
+- `Run`'s cleanup now uses the same jobs cancel call when the server has it, resent while the prompt is still listed as running. Older servers get the same calls as before.
+- New integration tests run `CancelPrompt` against a real ComfyUI on both paths, and the late queue request test now covers both too.
+
 ## 0.2.1 (2026-12-28)
 
 - Core calls now use the `/api` paths (`/api/prompt`, `/api/queue`, `/api/history`, `/api/view` and the rest). ComfyUI 0.50.0 deprecates the unprefixed routes and logs a warning for each one used. Every tagged ComfyUI release (0.0.1 on) serves `/api`. On a server or proxy that only answers the old paths, the first 404 makes the client check `/system_stats`, then it stays on the old paths. A 404 for something that's really missing costs one check when the server answers it clearly; an unclear answer (a proxy asking for auth, a login page) is checked again on the next 404. The websocket stays at `/ws`.

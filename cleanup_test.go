@@ -39,7 +39,8 @@ func TestRunCleanupStopsAtBudget(t *testing.T) {
 		case r.URL.Path == "/api/prompt":
 			// Cancel while the queue request is out, so cleanup surely runs.
 			cancel()
-		case r.URL.Path == "/api/queue" && r.Method == http.MethodPost:
+		case r.URL.Path == "/api/queue" && r.Method == http.MethodPost,
+			r.URL.Path == "/api/jobs/mine/cancel" && r.Method == http.MethodPost:
 			deletes.Add(1)
 		}
 		// Everything hangs until the client gives up.
@@ -59,7 +60,7 @@ func TestRunCleanupStopsAtBudget(t *testing.T) {
 		t.Fatalf("want context.Canceled, got %v", err)
 	}
 	if deletes.Load() < 1 {
-		t.Fatal("cleanup never tried to delete the prompt")
+		t.Fatal("cleanup never tried to cancel the prompt")
 	}
 	if took < cleanupBudget {
 		t.Fatalf("Run took %v, less than the cleanup budget: cleanup didn't wait on the hung server", took)

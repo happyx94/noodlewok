@@ -34,6 +34,10 @@ type Client struct {
 
 	// routes caches which paths the server answers on: routesUnknown, routesAPI or routesLegacy.
 	routes atomic.Int32
+
+	// jobsCancel caches whether the server has the jobs cancel call: cancelUnknown, cancelJobsAPI or
+	// cancelLegacy.
+	jobsCancel atomic.Int32
 }
 
 const (
