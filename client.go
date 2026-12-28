@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,7 +31,19 @@ type Client struct {
 	// targeted caches whether the server honors prompt_id on /interrupt: 0 unknown, 1 yes, 2 no.
 	targetedMu sync.Mutex
 	targeted   int
+
+	// routes caches which paths the server answers on: routesUnknown, routesAPI or routesLegacy.
+	routes atomic.Int32
 }
+
+const (
+	routesUnknown int32 = iota
+	// routesAPI: the server answers under /api (every tagged ComfyUI release does).
+	routesAPI
+	// routesLegacy: only the old unprefixed paths work (servers from before mid 2024, or a proxy that only
+	// forwards those).
+	routesLegacy
+)
 
 // Option configures a [Client].
 type Option func(*Client)
@@ -253,11 +266,10 @@ func (c *Client) View(ctx context.Context, f FileRef) ([]byte, error) {
 
 // Download streams a file to w and returns the number of bytes written.
 func (c *Client) Download(ctx context.Context, f FileRef, w io.Writer) (int64, error) {
-	req, err := c.newRequest(ctx, http.MethodGet, c.viewURL(f), nil)
-	if err != nil {
-		return 0, err
-	}
-	resp, err := c.hc.Do(req)
+	q := viewQuery(f)
+	resp, err := c.send(ctx, func(legacy bool) (*http.Request, error) {
+		return c.newRequest(ctx, http.MethodGet, c.apiURL([]string{"view"}, q, legacy), nil)
+	})
 	if err != nil {
 		return 0, err
 	}
@@ -269,11 +281,15 @@ func (c *Client) Download(ctx context.Context, f FileRef, w io.Writer) (int64, e
 	return io.Copy(w, resp.Body)
 }
 
-// ViewURL is the /view URL for a file, for handing to an image loader. It doesn't carry the headers set with
+// ViewURL is the /api/view URL for a file, or /view once the client has found an old server, for handing to an image loader. It doesn't carry the headers set with
 // [WithHeader].
 func (c *Client) ViewURL(f FileRef) string { return c.viewURL(f).String() }
 
 func (c *Client) viewURL(f FileRef) *url.URL {
+	return c.apiURL([]string{"view"}, viewQuery(f), c.routes.Load() == routesLegacy)
+}
+
+func viewQuery(f FileRef) url.Values {
 	q := url.Values{}
 	q.Set("filename", f.Filename)
 	q.Set("subfolder", f.Subfolder)
@@ -282,7 +298,7 @@ func (c *Client) viewURL(f FileRef) *url.URL {
 		t = FolderOutput
 	}
 	q.Set("type", t)
-	return c.url([]string{"view"}, q)
+	return q
 }
 
 // --- Uploads ---
@@ -345,12 +361,17 @@ func (c *Client) upload(ctx context.Context, p []string, r io.Reader, filename, 
 	if err := mw.Close(); err != nil {
 		return FileRef{}, err
 	}
-	req, err := c.newRequest(ctx, http.MethodPost, c.url(p, nil), bytes.NewReader(buf.Bytes()))
+	resp, err := c.send(ctx, func(legacy bool) (*http.Request, error) {
+		req, err := c.newRequest(ctx, http.MethodPost, c.apiURL(p, nil, legacy), bytes.NewReader(buf.Bytes()))
+		if err == nil {
+			req.Header.Set("Content-Type", mw.FormDataContentType())
+		}
+		return req, err
+	})
 	if err != nil {
 		return FileRef{}, err
 	}
-	req.Header.Set("Content-Type", mw.FormDataContentType())
-	data, err := c.exchange(req, nil)
+	data, err := readBody(resp, nil)
 	if err != nil {
 		return FileRef{}, err
 	}
@@ -494,33 +515,135 @@ func (c *Client) newRequest(ctx context.Context, method string, u *url.URL, body
 
 type errorFunc func(code int, body []byte) error
 
-func (c *Client) do(ctx context.Context, method string, p []string, q url.Values, body any, onError errorFunc) ([]byte, error) {
-	var r io.Reader
-	if body != nil {
-		enc, err := json.Marshal(body)
-		if err != nil {
-			return nil, err
-		}
-		r = bytes.NewReader(enc)
+// apiURL is the URL of a core route. ComfyUI has served every route under /api since before its first tagged
+// release (v0.0.1, August 2024), and v0.50.0 deprecates the unprefixed copies, so the prefix is used unless the
+// server turned out to only know the old paths.
+func (c *Client) apiURL(segments []string, q url.Values, legacy bool) *url.URL {
+	if !legacy {
+		segments = append([]string{"api"}, segments...)
 	}
-	req, err := c.newRequest(ctx, method, c.url(p, q), r)
-	if err != nil {
-		return nil, err
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	return c.exchange(req, onError)
+	return c.url(segments, q)
 }
 
-// exchange runs a request and returns the body; non-2xx responses become errors.
-func (c *Client) exchange(req *http.Request, onError errorFunc) ([]byte, error) {
-	if onError == nil {
-		onError = httpError
+// do calls a core route, /api/<p> on current servers and /<p> on old ones (see [Client.send]).
+func (c *Client) do(ctx context.Context, method string, p []string, q url.Values, body any, onError errorFunc) ([]byte, error) {
+	return c.request(ctx, method, func(legacy bool) *url.URL { return c.apiURL(p, q, legacy) }, true, body, onError)
+}
+
+// doExact calls exactly path p, for routes that only exist under /api (the jobs API).
+func (c *Client) doExact(ctx context.Context, method string, p []string, q url.Values, body any, onError errorFunc) ([]byte, error) {
+	return c.request(ctx, method, func(bool) *url.URL { return c.url(p, q) }, false, body, onError)
+}
+
+func (c *Client) request(ctx context.Context, method string, u func(legacy bool) *url.URL, fallback bool, body any, onError errorFunc) ([]byte, error) {
+	var enc []byte
+	if body != nil {
+		var err error
+		if enc, err = json.Marshal(body); err != nil {
+			return nil, err
+		}
 	}
-	resp, err := c.hc.Do(req)
+	build := func(legacy bool) (*http.Request, error) {
+		var r io.Reader
+		if body != nil {
+			r = bytes.NewReader(enc)
+		}
+		req, err := c.newRequest(ctx, method, u(legacy), r)
+		if err == nil && body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		return req, err
+	}
+	var resp *http.Response
+	var err error
+	if fallback {
+		resp, err = c.send(ctx, build)
+	} else {
+		var req *http.Request
+		if req, err = build(false); err == nil {
+			resp, err = c.hc.Do(req)
+		}
+	}
 	if err != nil {
 		return nil, err
+	}
+	return readBody(resp, onError)
+}
+
+// send runs a request to a core route; build makes it for the old unprefixed paths when legacy is true. A 404
+// from an /api path, while the client doesn't know yet which paths the server uses, makes it check with
+// /system_stats. On a server that only answers the old paths the request is sent again without the prefix, and
+// the answer is kept for later calls.
+func (c *Client) send(ctx context.Context, build func(legacy bool) (*http.Request, error)) (*http.Response, error) {
+	legacy := c.routes.Load() == routesLegacy
+	req, err := build(legacy)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil || legacy {
+		return resp, err
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
+		c.routes.CompareAndSwap(routesUnknown, routesAPI)
+		return resp, nil
+	}
+	if resp.StatusCode != http.StatusNotFound || c.routes.Load() == routesAPI {
+		return resp, nil
+	}
+	// Finish with this response before asking anything else, so a client limited to one connection per host
+	// doesn't wait on itself.
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	resp.Body.Close()
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	// Another call may have found an old server while this one was out.
+	if c.routes.Load() != routesLegacy && !c.legacyOnly(ctx) {
+		return resp, nil
+	}
+	if req, err = build(true); err != nil {
+		return nil, err
+	}
+	return c.hc.Do(req)
+}
+
+// legacyOnly reports whether the server answers /system_stats but not /api/system_stats. A clear answer either
+// way is cached; anything else (an error, a 401 from a proxy, a 200 that isn't JSON or a body that couldn't be
+// read) leaves the question open for the next 404.
+func (c *Client) legacyOnly(ctx context.Context) bool {
+	probe := func(legacy bool) int {
+		req, err := c.newRequest(ctx, http.MethodGet, c.apiURL([]string{"system_stats"}, nil, legacy), nil)
+		if err != nil {
+			return 0
+		}
+		resp, err := c.hc.Do(req)
+		if err != nil {
+			return 0
+		}
+		defer resp.Body.Close()
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if resp.StatusCode >= 200 && resp.StatusCode <= 299 && (err != nil || obj(data) == nil) {
+			return 0 // a 200 that isn't the stats object, such as a proxy login page
+		}
+		return resp.StatusCode
+	}
+	switch code := probe(false); {
+	case code >= 200 && code <= 299:
+		c.routes.CompareAndSwap(routesUnknown, routesAPI)
+		return false
+	case code != http.StatusNotFound:
+		return false
+	}
+	if code := probe(true); code >= 200 && code <= 299 {
+		c.routes.CompareAndSwap(routesUnknown, routesLegacy)
+		return c.routes.Load() == routesLegacy
+	}
+	return false
+}
+
+// readBody returns a response's body and closes it; non-2xx responses become errors.
+func readBody(resp *http.Response, onError errorFunc) ([]byte, error) {
+	if onError == nil {
+		onError = httpError
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {

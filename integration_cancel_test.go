@@ -330,7 +330,7 @@ type cancelAtPrompt struct {
 }
 
 func (rt *cancelAtPrompt) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Method != http.MethodPost || req.URL.Path != "/prompt" {
+	if req.Method != http.MethodPost || req.URL.Path != "/api/prompt" {
 		return rt.base.RoundTrip(req)
 	}
 	switch rt.when {

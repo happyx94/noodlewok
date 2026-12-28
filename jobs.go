@@ -178,7 +178,7 @@ func (c *Client) Jobs(ctx context.Context, q *JobsQuery) (*JobPage, error) {
 	if q.Offset > 0 {
 		v.Set("offset", strconv.Itoa(q.Offset))
 	}
-	data, err := c.do(ctx, http.MethodGet, []string{"api", "jobs"}, v, nil, jobsError)
+	data, err := c.doExact(ctx, http.MethodGet, []string{"api", "jobs"}, v, nil, jobsError)
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +209,7 @@ func (c *Client) Job(ctx context.Context, id string) (*Job, error) {
 	if id == "" {
 		return nil, errors.New("noodlewok: empty job id")
 	}
-	data, err := c.do(ctx, http.MethodGet, []string{"api", "jobs", id}, nil, nil, jobError)
+	data, err := c.doExact(ctx, http.MethodGet, []string{"api", "jobs", id}, nil, nil, jobError)
 	var he *HTTPError
 	if errors.As(err, &he) && he.StatusCode == http.StatusNotFound && !errors.Is(err, ErrJobsUnsupported) {
 		return nil, nil
@@ -260,7 +260,7 @@ func (c *Client) cancelJobs(ctx context.Context, p []string, body any) (bool, er
 	if body == nil {
 		body = map[string]any{}
 	}
-	data, err := c.do(ctx, http.MethodPost, p, nil, body, jobsError)
+	data, err := c.doExact(ctx, http.MethodPost, p, nil, body, jobsError)
 	if err != nil {
 		return false, err
 	}

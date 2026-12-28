@@ -36,10 +36,10 @@ func TestRunCleanupStopsAtBudget(t *testing.T) {
 		// Reading the body first lets the server notice when the client hangs up.
 		_, _ = io.Copy(io.Discard, r.Body)
 		switch {
-		case r.URL.Path == "/prompt":
+		case r.URL.Path == "/api/prompt":
 			// Cancel while the queue request is out, so cleanup surely runs.
 			cancel()
-		case r.URL.Path == "/queue" && r.Method == http.MethodPost:
+		case r.URL.Path == "/api/queue" && r.Method == http.MethodPost:
 			deletes.Add(1)
 		}
 		// Everything hangs until the client gives up.
@@ -82,16 +82,16 @@ func TestRunCleanupInterruptResendStopsAtBudget(t *testing.T) {
 		switch {
 		case r.URL.Path == "/ws":
 			w.WriteHeader(http.StatusNotFound)
-		case r.URL.Path == "/prompt":
+		case r.URL.Path == "/api/prompt":
 			io.WriteString(w, `{"prompt_id": "mine", "number": 1, "node_errors": {}}`)
-		case r.URL.Path == "/system_stats":
+		case r.URL.Path == "/api/system_stats":
 			io.WriteString(w, `{"system": {"comfyui_version": "0.3.57"}, "devices": []}`)
-		case r.URL.Path == "/interrupt":
+		case r.URL.Path == "/api/interrupt":
 			interrupts.Add(1)
 			io.WriteString(w, `{}`)
-		case r.URL.Path == "/queue" && r.Method == http.MethodGet:
+		case r.URL.Path == "/api/queue" && r.Method == http.MethodGet:
 			io.WriteString(w, `{"queue_running": [[1, "mine", {}, {}, []]], "queue_pending": []}`)
-		case r.URL.Path == "/history/mine":
+		case r.URL.Path == "/api/history/mine":
 			io.WriteString(w, `{}`)
 		default:
 			io.WriteString(w, `{}`)
@@ -133,13 +133,13 @@ func TestRunCleanupAfterQueueError(t *testing.T) {
 				switch {
 				case r.URL.Path == "/ws":
 					w.WriteHeader(http.StatusNotFound)
-				case r.URL.Path == "/prompt":
+				case r.URL.Path == "/api/prompt":
 					w.WriteHeader(tc.status)
 					io.WriteString(w, "nope")
-				case r.URL.Path == "/queue" && r.Method == http.MethodPost:
+				case r.URL.Path == "/api/queue" && r.Method == http.MethodPost:
 					deletes.Add(1)
 					io.WriteString(w, `{}`)
-				case r.URL.Path == "/queue":
+				case r.URL.Path == "/api/queue":
 					io.WriteString(w, `{"queue_running": [], "queue_pending": []}`)
 				default:
 					io.WriteString(w, `{}`)

@@ -32,7 +32,7 @@ type lateQueueRequest struct {
 }
 
 func (rt *lateQueueRequest) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Method == http.MethodPost && req.URL.Path == "/prompt" {
+	if req.Method == http.MethodPost && req.URL.Path == "/api/prompt" {
 		body, err := io.ReadAll(req.Body)
 		req.Body.Close()
 		if err != nil {
@@ -44,14 +44,14 @@ func (rt *lateQueueRequest) RoundTrip(req *http.Request) (*http.Response, error)
 		rt.cancel()
 		return nil, context.Canceled
 	}
-	if req.URL.Path != "/queue" && req.URL.Path != "/interrupt" {
+	if req.URL.Path != "/api/queue" && req.URL.Path != "/api/interrupt" {
 		return rt.base.RoundTrip(req)
 	}
 	resp, err := rt.base.RoundTrip(req)
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	rt.log = append(rt.log, req.Method+" "+req.URL.Path)
-	if req.Method == http.MethodGet && req.URL.Path == "/queue" && rt.held != nil && !rt.delivered {
+	if req.Method == http.MethodGet && req.URL.Path == "/api/queue" && rt.held != nil && !rt.delivered {
 		// Cleanup's first check is done. Land the held request now, before cleanup gets this answer, so it is
 		// on the server when the second pass starts.
 		rt.delivered = true
@@ -111,7 +111,7 @@ func TestIntegrationRunLateQueueRequest(t *testing.T) {
 			status, sendErr, log)
 	}
 	// One pass, the late request, then the second pass. Nothing else, and in particular no interrupt.
-	if want := "[POST /queue GET /queue late prompt POST /queue GET /queue]"; log != want {
+	if want := "[POST /api/queue GET /api/queue late prompt POST /api/queue GET /api/queue]"; log != want {
 		t.Errorf("cleanup requests %s, want %s", log, want)
 	}
 

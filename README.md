@@ -104,18 +104,20 @@ The socket closes when `ctx` ends or you call `Close`. The server keeps one sock
 
 ## Other calls
 
+Core calls go to the `/api` paths (`/api/prompt`, `/api/queue` and so on), which every tagged ComfyUI release serves; ComfyUI 0.50.0 deprecates the unprefixed copies. On a server or proxy that only answers the old paths, the first 404 makes the client check `/system_stats` and use the old paths from then on. `ViewURL` returns an `/api/view` URL until then. The websocket stays at `/ws`, which isn't deprecated.
+
 | Call | Endpoint |
 | --- | --- |
-| `QueuePrompt` | `POST /prompt` |
-| `Queue`, `DeleteFromQueue`, `ClearQueue` | `/queue` |
-| `Interrupt` | `POST /interrupt` |
-| `History`, `HistoryFor`, `DeleteHistory`, `ClearHistory` | `/history` |
-| `View`, `Download`, `ViewURL` | `GET /view` |
-| `UploadImage`, `UploadMask` | `/upload/image`, `/upload/mask` |
-| `ObjectInfo`, `ObjectInfoFor` | `/object_info` |
-| `SystemStats` | `/system_stats` |
-| `ModelFolders`, `Models`, `Embeddings` | `/models`, `/embeddings` |
-| `Free` | `POST /free` |
+| `QueuePrompt` | `POST /api/prompt` |
+| `Queue`, `DeleteFromQueue`, `ClearQueue` | `/api/queue` |
+| `Interrupt` | `POST /api/interrupt` |
+| `History`, `HistoryFor`, `DeleteHistory`, `ClearHistory` | `/api/history` |
+| `View`, `Download`, `ViewURL` | `GET /api/view` |
+| `UploadImage`, `UploadMask` | `/api/upload/image`, `/api/upload/mask` |
+| `ObjectInfo`, `ObjectInfoFor` | `/api/object_info` |
+| `SystemStats` | `/api/system_stats` |
+| `ModelFolders`, `Models`, `Embeddings` | `/api/models`, `/api/embeddings` |
+| `Free` | `POST /api/free` |
 | `Jobs`, `Job`, `CancelJob`, `CancelJobs` | `/api/jobs` |
 
 Responses that vary a lot between servers and custom nodes (`ObjectInfo`, history `Raw`, node outputs) come back as `json.RawMessage`.

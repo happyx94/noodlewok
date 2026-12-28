@@ -43,7 +43,7 @@ func TestURLBuilding(t *testing.T) {
 		}
 	}
 	got := c.ViewURL(FileRef{Filename: "a b&c.png", Subfolder: "s"})
-	if got != "https://example.com/my%20comfy/view?filename=a+b%26c.png&subfolder=s&type=output" {
+	if got != "https://example.com/my%20comfy/api/view?filename=a+b%26c.png&subfolder=s&type=output" {
 		t.Errorf("view url %s", got)
 	}
 }
@@ -405,7 +405,7 @@ func TestRunOnEventErrorStops(t *testing.T) {
 
 func TestRunRejected(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/prompt" {
+		if r.URL.Path == "/api/prompt" {
 			w.WriteHeader(400)
 			io.WriteString(w, `{"error":{"type":"invalid_prompt","message":"bad"},"node_errors":{}}`)
 			return
@@ -637,21 +637,21 @@ func TestSmallCalls(t *testing.T) {
 		b, _ := io.ReadAll(r.Body)
 		lastBody = string(b)
 		switch r.URL.Path {
-		case "/models":
+		case "/api/models":
 			io.WriteString(w, `["checkpoints","loras"]`)
-		case "/models/loras":
+		case "/api/models/loras":
 			io.WriteString(w, `[]`)
-		case "/object_info/KSampler":
+		case "/api/object_info/KSampler":
 			io.WriteString(w, `{"KSampler": {"input": {}}}`)
-		case "/object_info/Nope":
+		case "/api/object_info/Nope":
 			io.WriteString(w, `{}`)
-		case "/view":
+		case "/api/view":
 			if r.URL.Query().Get("type") != "temp" {
 				w.WriteHeader(404)
 				return
 			}
 			io.WriteString(w, "file-bytes")
-		case "/history":
+		case "/api/history":
 			io.WriteString(w, `{"b": {"status": {"completed": true, "status_str": "success"}}, "a": {}}`)
 		default:
 			io.WriteString(w, `{}`)

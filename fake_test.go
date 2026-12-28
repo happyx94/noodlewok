@@ -44,17 +44,17 @@ func newFake(t *testing.T) *fakeComfy {
 	f := &fakeComfy{t: t, history: map[string]json.RawMessage{}, sockets: map[string]*fakeSock{}, version: "0.50.0"}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", f.ws)
-	mux.HandleFunc("/prompt", f.prompt)
-	mux.HandleFunc("/queue", f.queue)
-	mux.HandleFunc("/interrupt", f.interrupt)
-	mux.HandleFunc("/system_stats", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/prompt", f.prompt)
+	mux.HandleFunc("/api/queue", f.queue)
+	mux.HandleFunc("/api/interrupt", f.interrupt)
+	mux.HandleFunc("/api/system_stats", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		v := f.version
 		f.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{"system": map[string]any{"comfyui_version": v}, "devices": []any{}})
 	})
-	mux.HandleFunc("/history/", f.historyOne)
-	mux.HandleFunc("/history", f.historyAll)
+	mux.HandleFunc("/api/history/", f.historyOne)
+	mux.HandleFunc("/api/history", f.historyAll)
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.close)
 	return f
@@ -186,7 +186,7 @@ func (f *fakeComfy) interrupt(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fakeComfy) historyOne(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimPrefix(r.URL.Path, "/history/")
+	id := strings.TrimPrefix(r.URL.Path, "/api/history/")
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.historyFail > 0 {
