@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-27)
 
-- Jobs API: `Jobs` lists queued, running and finished prompts with status and workflow filters, sorting and paging; `Job` gets one job with its outputs; `CancelJob` and `CancelJobs` cancel jobs whatever state they're in. Needs ComfyUI 0.6.0 (list and get) or 0.26.0 (cancel). Older servers give an error matching `ErrJobsUnsupported`.
+- Jobs API: `Jobs` lists queued, running and finished prompts with status and workflow filters, sorting and paging; `Job` gets one job with its outputs; `CancelJob` and `CancelJobs` cancel jobs whatever state they're in. Needs ComfyUI 0.6.0 (list and get) or 0.26.0 (cancel). Older servers give an error matching `ErrJobsUnsupported`; only the jobs API's own "Job not found" makes `Job` return nil.
 - CI runs the jobs API against a real ComfyUI too.
 - New integration test: a queue request that reaches the server between cleanup's two passes is taken off the queue by the second one. It never runs, no interrupt is sent, and the prompt in front of it keeps running.
 
