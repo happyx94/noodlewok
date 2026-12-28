@@ -231,9 +231,14 @@ func TestRunCleanupUsesJobsCancel(t *testing.T) {
 	if running != "" {
 		t.Errorf("prompt still running after Run returned")
 	}
-	// One dropped cancel plus its resend, then the second cleanup round (the queue answer was cut off) finds
-	// nothing left to cancel.
-	if len(cancels) != 3 || cancels[0] != mine || len(deleted) != 0 || len(interrupted) != 0 {
+	// One dropped cancel plus its resend. If the queue answer was cut off by the cancel, a second cleanup round
+	// sends one more that finds nothing left; which one happens depends on timing.
+	for _, id := range cancels {
+		if id != mine {
+			t.Errorf("cancel for the wrong id: %v", cancels)
+		}
+	}
+	if len(cancels) < 2 || len(cancels) > 3 || len(deleted) != 0 || len(interrupted) != 0 {
 		t.Errorf("cancels %v, deletes %v, interrupts %v", cancels, deleted, interrupted)
 	}
 }
