@@ -29,6 +29,28 @@ func TestNewRejectsBadBaseURL(t *testing.T) {
 	}
 }
 
+// url.URL.Redacted only masks a password in user info. A URL that parses as something else (no scheme, so the
+// "user" becomes the scheme) or keeps a token in the query must not be echoed either.
+func TestNewErrorsNeverEchoSecrets(t *testing.T) {
+	for _, u := range []string{
+		"viewer:hunter2-pw@comfy.example.com:8188",
+		"comfy:hunter2-pw@comfy.example.com",
+		"http://comfy.example.com/?token=hunter2-pw",
+		"https://comfy.example.com/#access_token=hunter2-pw",
+		"ftp://viewer:hunter2-pw@comfy.example.com",
+		"http://viewer:hunter2-pw@comfy.example.com",
+	} {
+		_, err := New(u)
+		if err == nil {
+			t.Errorf("%s: want error", u)
+			continue
+		}
+		if strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%s: error leaks the secret: %v", u, err)
+		}
+	}
+}
+
 func TestURLBuilding(t *testing.T) {
 	c, _ := New("https://example.com/my%20comfy/")
 	cases := map[string][]string{

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1 (2026-12-28)
+
+- `New` no longer repeats the base URL in its errors. It used `url.URL.Redacted`, which only masks a password in user info, so `user:pass@host:8188` (no scheme, so `user` parsed as the scheme) or a `?token=` query or fragment showed up in the error as is.
+
 ## 0.4.0 (2026-12-28)
 
 - New `CancelPrompts` cancels several prompts and returns the ids that had something to cancel. Each id goes through `CancelPrompt`, pending prompts first in run order and a running one last, so stopping one doesn't hand the worker to another prompt from the list. It doesn't use `POST /api/jobs/cancel`, since that call only reports whether any id was cancelled. It stops at the first error and returns what it cancelled before it.

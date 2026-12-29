@@ -80,13 +80,15 @@ func New(baseURL string, opts ...Option) (*Client, error) {
 		return nil, errors.New("noodlewok: invalid base URL")
 	}
 	scheme := strings.ToLower(u.Scheme)
+	// The URL isn't repeated in these errors: Redacted only masks a password in user info, not one in a URL
+	// without a scheme ("user:pass@host" parses with "user" as the scheme) or a token in the query.
 	switch {
 	case scheme != "http" && scheme != "https", u.Host == "", u.Opaque != "":
-		return nil, fmt.Errorf("noodlewok: invalid base URL %q: not an http or https URL", u.Redacted())
+		return nil, errors.New("noodlewok: invalid base URL: not an http or https URL")
 	case u.User != nil:
-		return nil, fmt.Errorf("noodlewok: invalid base URL %q: put credentials in a header with WithHeader, not in the URL", u.Redacted())
+		return nil, errors.New("noodlewok: invalid base URL: put credentials in a header with WithHeader, not in the URL")
 	case u.RawQuery != "" || u.ForceQuery || u.Fragment != "":
-		return nil, fmt.Errorf("noodlewok: invalid base URL %q: must not have a query or fragment", u.Redacted())
+		return nil, errors.New("noodlewok: invalid base URL: must not have a query or fragment")
 	}
 	u.Scheme = scheme
 	c := &Client{baseURL: u, header: http.Header{}}
