@@ -5,7 +5,7 @@
 
 Go client for a self-hosted [ComfyUI](https://github.com/Comfy-Org/ComfyUI) server. Queue a workflow, follow its progress over the websocket, then download the outputs. Standard library only, no dependencies.
 
-Unofficial. Not affiliated with or endorsed by Comfy Org. It talks to the server API that a ComfyUI install serves on port 8188. It's the Go sibling of [noodlepot](https://github.com/happyx94/noodlepot) (Kotlin) and [noodleladle](https://github.com/happyx94/noodleladle) (Swift).
+Unofficial. Not affiliated with or endorsed by Comfy Org. It talks to the server API that a ComfyUI install serves on port 8188. It's the Go sibling of [noodlepot](https://github.com/happyx94/noodlepot) (Kotlin), [noodleladle](https://github.com/happyx94/noodleladle) (Swift) and [noodlebowl](https://github.com/happyx94/noodlebowl) (Rust).
 
 ```
 go get github.com/happyx94/noodlewok
