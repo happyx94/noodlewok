@@ -120,6 +120,8 @@ Core calls go to the `/api` paths (`/api/prompt`, `/api/queue` and so on), which
 | `ModelFolders`, `Models`, `Embeddings` | `/api/models`, `/api/embeddings` |
 | `Free` | `POST /api/free` |
 | `Jobs`, `Job`, `CancelJob`, `CancelJobs` | `/api/jobs` |
+| `UserFiles`, `ReadUserFile`, `WriteUserFile`, `MoveUserFile`, `DeleteUserFile` | `/api/userdata` |
+| `Settings`, `Setting`, `SetSetting`, `SetSettings` | `/api/settings` |
 
 Responses that vary a lot between servers and custom nodes (`ObjectInfo`, history `Raw`, node outputs) come back as `json.RawMessage`.
 
@@ -174,6 +176,54 @@ fmt.Println("cancelled:", cancelled)
 
 Versions: the list and single-job calls need ComfyUI 0.6.0 or newer, the `cancelled` status 0.9.0 (older servers call those jobs failed) and the cancel calls 0.26.0. On an older server the calls fail with an error matching `ErrJobsUnsupported`.
 
+## Saved workflows and other user files
+
+ComfyUI keeps each user's files in a user data folder on the server: the workflows saved from the web app (under `workflows/`), `comfy.settings.json`, templates and so on. These calls read and write that folder, so you can back up saved workflows, push a workflow into a server's sidebar, or clean up old ones.
+
+```go
+files, err := c.UserFiles(ctx, "workflows", &noodlewok.UserFilesOptions{Recurse: true})
+if errors.Is(err, noodlewok.ErrUserFileNotFound) {
+	files = nil // nothing saved yet; the server makes the folder on the first save
+} else if err != nil {
+	log.Fatal(err)
+}
+for _, f := range files {
+	data, err := c.ReadUserFile(ctx, f.Path) // f.Path includes "workflows/"
+	if err != nil {
+		log.Fatal(err)
+	}
+	dst := filepath.Join("backup", filepath.FromSlash(f.Path))
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		log.Fatal(err)
+	}
+	if err := os.WriteFile(dst, data, 0o644); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// Shows up in the web app's workflow sidebar. Fails with ErrUserFileExists if the file is
+// already there; pass &noodlewok.UserFileOptions{Overwrite: true} to replace it.
+_, err = c.WriteUserFile(ctx, "workflows/portrait.json", raw, nil)
+```
+
+`MoveUserFile` renames or moves a file and `DeleteUserFile` removes one. Write and move create missing folders, and neither replaces an existing file unless `Overwrite` is set. Moving onto an existing folder puts the file inside it. Paths are relative to the user folder; one starting with `/` gives `ErrInvalidUserPath`, and the server refuses paths that lead outside the folder with a 403. A missing file or folder gives an error matching `ErrUserFileNotFound`. A proxy that doesn't forward these paths also answers 404, so it matches too.
+
+Workflows saved from the web app are in the UI format (nodes and links), not the API format that `Run` takes. Use the web app's "Export (API)" for a workflow you want to run from code.
+
+Settings are the web app's settings, keyed by id:
+
+```go
+palette, err := c.Setting(ctx, "Comfy.ColorPalette") // nil if not set
+err = c.SetSetting(ctx, "Comfy.ColorPalette", "dark")
+err = c.SetSettings(ctx, map[string]any{"Comfy.Sidebar.Size": "small"})
+```
+
+On a server started with `--multi-user`, ComfyUI picks the user from the `Comfy-User` header, so pass the user's id with `WithHeader("Comfy-User", id)`. Without that flag every request uses the default user. With it, an id the server doesn't know gets an error, not the default user's files.
+
+`Setting` returns nil both for a setting that was never set and one set to null; there's no call to remove a setting. The server rewrites the whole settings file on each save without a lock, so two saves at the same time can lose one change.
+
+A `/` inside a path is sent as `%2F`, the way the web app sends it. Avoid a `%` followed by two hex digits in file and folder names (`50%25.json`, say): ComfyUI decodes those twice.
+
 ## Auth and proxies
 
 ComfyUI has no auth of its own. If yours sits behind a reverse proxy that needs a header, pass it:
@@ -188,7 +238,7 @@ The headers go on every request, including the websocket upgrade. A path prefix 
 ## Compatibility
 
 - Go 1.23 or newer.
-- Tested in CI against ComfyUI v0.50.0 running on CPU: upload, run, websocket events, download, a rejected prompt, and cancelling a run while it runs or waits in the queue, with and without the websocket, an interrupt from another client (the prompt is interrupted or dropped, other prompts keep running), the jobs API (listing, paging, single jobs and cancelling) and `CancelPrompt` and `CancelPrompts` on both the jobs API and the older calls.
+- Tested in CI against ComfyUI v0.50.0 running on CPU: upload, run, websocket events, download, a rejected prompt, and cancelling a run while it runs or waits in the queue, with and without the websocket, an interrupt from another client (the prompt is interrupted or dropped, other prompts keep running), the jobs API (listing, paging, single jobs and cancelling), `CancelPrompt` and `CancelPrompts` on both the jobs API and the older calls, and user data files and settings.
 
 ## License
 

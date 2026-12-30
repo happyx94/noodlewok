@@ -117,6 +117,8 @@ jobs:
           grep -q -- "--- PASS: TestIntegrationJobNotFound" it.log
           grep -q -- "--- PASS: TestIntegrationCancelPrompt/jobs_API" it.log
           grep -q -- "--- PASS: TestIntegrationCancelPrompt/old_calls" it.log
+          grep -q -- "--- PASS: TestIntegrationUserData" it.log
+          grep -q -- "--- PASS: TestIntegrationSettings" it.log
       - name: No unprefixed routes used
         run: |
           if grep -n "without the /api prefix" comfyui.log; then echo "the client called a deprecated unprefixed route"; exit 1; fi

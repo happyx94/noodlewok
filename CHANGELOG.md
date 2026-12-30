@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0 (2026-12-30)
+
+- Saved workflows and other user data files: `UserFiles` lists a folder such as `workflows` (optionally with subfolders) and returns paths you can pass straight back; `ReadUserFile`, `WriteUserFile`, `MoveUserFile` and `DeleteUserFile` work on single files. Write and move don't replace an existing file unless `UserFileOptions.Overwrite` is set. A missing file gives an error matching `ErrUserFileNotFound`, a refused overwrite one matching `ErrUserFileExists`; both also wrap the `*HTTPError`. An empty path or one starting with `/` gives `ErrInvalidUserPath`. Errors keep the server's reason phrase (such as "Invalid filename") when the body is empty.
+- Web app settings: `Settings`, `Setting`, `SetSetting` and `SetSettings`. An empty id gives `ErrInvalidSettingID`.
+- New integration tests run both against a real ComfyUI, including a path with a space and a non-ASCII letter, overwrites, refused overwrites and a path outside the user folder.
+
 ## 0.4.1 (2026-12-28)
 
 - `New` no longer repeats the base URL in its errors. It used `url.URL.Redacted`, which only masks a password in user info, so `user:pass@host:8188` (no scheme, so `user` parsed as the scheme) or a `?token=` query or fragment showed up in the error as is.
