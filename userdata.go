@@ -38,8 +38,8 @@ type UserFilesOptions struct {
 
 // UserFileOptions tune [Client.WriteUserFile] and [Client.MoveUserFile].
 type UserFileOptions struct {
-	// Overwrite replaces a file that's already there. Without it the call fails with an error matching
-	// [ErrUserFileExists].
+	// Overwrite replaces a file that's already there. Without it, a file or folder already at the path makes the
+	// call fail with an error matching [ErrUserFileExists].
 	Overwrite bool
 }
 
@@ -48,17 +48,20 @@ type UserFileOptions struct {
 // so it matches too.
 var ErrUserFileNotFound = errors.New("noodlewok: user data file not found")
 
-// ErrUserFileExists means the target file already exists and Overwrite wasn't set. The error also wraps the
+// ErrUserFileExists means a file or folder already exists at the target path and Overwrite wasn't set. The error also wraps the
 // *[HTTPError] the server sent.
 var ErrUserFileExists = errors.New("noodlewok: user data file already exists")
 
-// ErrInvalidUserPath means a path was empty or started with "/". Paths are relative to the user data folder.
+// ErrInvalidUserPath means a path was empty, started with "/", or was "." or ".." on its own ([Client.UserFiles]
+// takes "."). Paths are relative to the user data folder.
 var ErrInvalidUserPath = errors.New("noodlewok: invalid user data path")
 
 // ErrInvalidSettingID means the setting id was empty.
 var ErrInvalidSettingID = errors.New("noodlewok: empty setting id")
 
-func badUserPath(p string) bool { return p == "" || strings.HasPrefix(p, "/") }
+func badUserPath(p string) bool {
+	return p == "" || p == "." || p == ".." || strings.HasPrefix(p, "/")
+}
 
 type userFileError struct {
 	kind error
@@ -100,9 +103,9 @@ func userErrorStatus(code int, status string, body []byte) error {
 
 // UserFiles lists the files in dir, a folder inside the user data folder such as "workflows". Each Path includes
 // dir, so it can be read back as is. A folder that doesn't exist gives an error matching [ErrUserFileNotFound];
-// ComfyUI creates "workflows" when the first workflow is saved.
+// ComfyUI creates "workflows" when the first workflow is saved. Pass "." to list the top of the user data folder.
 func (c *Client) UserFiles(ctx context.Context, dir string, opts *UserFilesOptions) ([]UserFile, error) {
-	if badUserPath(dir) {
+	if dir != "." && badUserPath(dir) {
 		return nil, ErrInvalidUserPath
 	}
 	q := url.Values{}
@@ -167,9 +170,11 @@ func (c *Client) WriteUserFile(ctx context.Context, path string, data []byte, op
 	return c.userFileCall(ctx, []string{"userdata", path}, data, opts)
 }
 
-// MoveUserFile moves or renames a user data file, creating the target's folders as needed. An existing file at
-// to is only replaced with opts.Overwrite. A missing source gives an error matching [ErrUserFileNotFound]. If to
-// is an existing folder, the server moves the file into it and the returned UserFile describes the folder.
+// MoveUserFile moves or renames a user data file, creating the target's folders as needed. An existing file or
+// folder at to gives an error matching [ErrUserFileExists] unless opts.Overwrite is set. With Overwrite, if to is an
+// existing folder the server moves the file into it and the returned UserFile describes the folder (its Size is not
+// meaningful). A missing
+// source gives an error matching [ErrUserFileNotFound].
 func (c *Client) MoveUserFile(ctx context.Context, from, to string, opts *UserFileOptions) (*UserFile, error) {
 	if badUserPath(from) || badUserPath(to) {
 		return nil, ErrInvalidUserPath

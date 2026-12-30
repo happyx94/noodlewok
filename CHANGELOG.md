@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1 (2026-12-30)
+
+- Fixed the `MoveUserFile` docs: moving onto an existing folder fails with `ErrUserFileExists` unless `Overwrite` is set, the same as moving onto a file. Only with `Overwrite` does the server move the file into the folder.
+- `.` and `..` on their own are now refused with `ErrInvalidUserPath` before anything is sent, like an empty path. `UserFiles` still takes `"."`, which lists the top of the user data folder; that is now documented.
+- The README notes that every call except one refused with a 403 creates the missing parent folders on the server, even when it then fails, and that listing a path that is a file gives an empty list.
+
 ## 0.5.0 (2026-12-30)
 
 - Saved workflows and other user data files: `UserFiles` lists a folder such as `workflows` (optionally with subfolders) and returns paths you can pass straight back; `ReadUserFile`, `WriteUserFile`, `MoveUserFile` and `DeleteUserFile` work on single files. Write and move don't replace an existing file unless `UserFileOptions.Overwrite` is set. A missing file gives an error matching `ErrUserFileNotFound`, a refused overwrite one matching `ErrUserFileExists`; both also wrap the `*HTTPError`. An empty path or one starting with `/` gives `ErrInvalidUserPath`. Errors keep the server's reason phrase (such as "Invalid filename") when the body is empty.

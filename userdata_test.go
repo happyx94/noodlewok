@@ -141,9 +141,14 @@ func TestUserFileErrors(t *testing.T) {
 		func() error { _, err := c.WriteUserFile(ctx, "", nil, nil); return err }(),
 		func() error { _, err := c.MoveUserFile(ctx, "a", "", nil); return err }(),
 		c.DeleteUserFile(ctx, ""),
+		func() error { _, err := c.ReadUserFile(ctx, "."); return err }(),
+		func() error { _, err := c.ReadUserFile(ctx, ".."); return err }(),
+		func() error { _, err := c.WriteUserFile(ctx, ".", []byte("x"), nil); return err }(),
+		func() error { _, err := c.MoveUserFile(ctx, "a", "..", nil); return err }(),
+		c.DeleteUserFile(ctx, ".."),
 	} {
 		if !errors.Is(err, ErrInvalidUserPath) {
-			t.Fatalf("empty path: %v", err)
+			t.Fatalf("invalid path: %v", err)
 		}
 	}
 }
@@ -309,5 +314,22 @@ func TestUserFileReasonPhraseKept(t *testing.T) {
 	var he *HTTPError
 	if !errors.As(err, &he) || he.StatusCode != 400 || !strings.Contains(err.Error(), "Invalid filename") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// "." lists the top of the user data folder, and the paths come back without a prefix.
+func TestUserFilesTopFolder(t *testing.T) {
+	c, take := userServer(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `[{"path": "comfy.settings.json", "size": 2, "modified": 0}, {"path": "workflows/a.json", "size": 2, "modified": 0}]`)
+	})
+	files, err := c.UserFiles(context.Background(), ".", &UserFilesOptions{Recurse: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 2 || files[0].Path != "comfy.settings.json" || files[1].Path != "workflows/a.json" {
+		t.Fatalf("files: %+v", files)
+	}
+	if r := take(); len(r) != 1 || r[0].query != "dir=.&full_info=true&recurse=true" {
+		t.Fatalf("requests: %+v", r)
 	}
 }

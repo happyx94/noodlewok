@@ -206,7 +206,7 @@ for _, f := range files {
 _, err = c.WriteUserFile(ctx, "workflows/portrait.json", raw, nil)
 ```
 
-`MoveUserFile` renames or moves a file and `DeleteUserFile` removes one. Write and move create missing folders, and neither replaces an existing file unless `Overwrite` is set. Moving onto an existing folder puts the file inside it. Paths are relative to the user folder; one starting with `/` gives `ErrInvalidUserPath`, and the server refuses paths that lead outside the folder with a 403. A missing file or folder gives an error matching `ErrUserFileNotFound`. A proxy that doesn't forward these paths also answers 404, so it matches too.
+`MoveUserFile` renames or moves a file and `DeleteUserFile` removes one. Neither write nor move replaces an existing file unless `Overwrite` is set. With `Overwrite` set, moving onto an existing folder puts the file inside it; without it you get `ErrUserFileExists`. Every call except one refused with a 403 creates the missing parent folders of its path on the server, even when it then fails: reading or deleting a missing `a/b/c.json` leaves an empty `a/b` behind. Listing a path that is a file gives an empty list. Paths are relative to the user folder; `UserFiles(ctx, ".", nil)` lists the top of it. An empty path, one starting with `/`, or `.` or `..` on its own elsewhere gives `ErrInvalidUserPath`, and the server refuses paths that lead outside the folder with a 403. A missing file or folder gives an error matching `ErrUserFileNotFound`. A proxy that doesn't forward these paths also answers 404, so it matches too.
 
 Workflows saved from the web app are in the UI format (nodes and links), not the API format that `Run` takes. Use the web app's "Export (API)" for a workflow you want to run from code.
 

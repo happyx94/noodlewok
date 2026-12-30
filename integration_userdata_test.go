@@ -75,6 +75,9 @@ func TestIntegrationUserData(t *testing.T) {
 	if _, err := c.MoveUserFile(ctx, dir+"/sub/b.json", dir+"/renamed/c.json", nil); !errors.Is(err, ErrUserFileExists) {
 		t.Fatalf("move onto an existing file without Overwrite: %v", err)
 	}
+	if _, err := c.MoveUserFile(ctx, dir+"/sub/b.json", dir+"/renamed", nil); !errors.Is(err, ErrUserFileExists) {
+		t.Fatalf("move onto an existing folder without Overwrite: %v", err)
+	}
 	if _, err := c.ReadUserFile(ctx, name); !errors.Is(err, ErrUserFileNotFound) {
 		t.Fatalf("read after move: %v", err)
 	}
