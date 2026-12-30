@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Added `Client.ModelMetadata` for reading safetensors metadata from a ComfyUI model file.
+
 ## 0.5.1 (2026-12-30)
 
 - Fixed the `MoveUserFile` docs: moving onto an existing folder fails with `ErrUserFileExists` unless `Overwrite` is set, the same as moving onto a file. Only with `Overwrite` does the server move the file into the folder.

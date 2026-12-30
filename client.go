@@ -444,6 +444,32 @@ func (c *Client) Models(ctx context.Context, folder string) ([]string, error) {
 	return c.stringList(ctx, []string{"models", folder})
 }
 
+// ModelMetadata returns the safetensors metadata for one model file. The server returns string values for
+// metadata fields, while values with another JSON type are preserved as their raw JSON text. A missing file
+// or a file without metadata is returned as the server's *HTTPError, usually with status 404.
+func (c *Client) ModelMetadata(ctx context.Context, folder, filename string) (map[string]string, error) {
+	q := url.Values{}
+	q.Set("filename", filename)
+	data, err := c.do(ctx, http.MethodGet, []string{"view_metadata", folder}, q, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	o := obj(data)
+	if o == nil {
+		return nil, unexpected("/view_metadata response is not a JSON object")
+	}
+	out := make(map[string]string, len(o))
+	for key, raw := range o {
+		var value string
+		if json.Unmarshal(raw, &value) == nil {
+			out[key] = value
+		} else {
+			out[key] = string(raw)
+		}
+	}
+	return out, nil
+}
+
 // Embeddings lists embedding names.
 func (c *Client) Embeddings(ctx context.Context) ([]string, error) {
 	return c.stringList(ctx, []string{"embeddings"})

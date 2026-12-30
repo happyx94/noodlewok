@@ -663,6 +663,19 @@ func TestSmallCalls(t *testing.T) {
 			io.WriteString(w, `["checkpoints","loras"]`)
 		case "/api/models/loras":
 			io.WriteString(w, `[]`)
+		case "/api/view_metadata/loras":
+			if r.Method != http.MethodGet {
+				t.Errorf("metadata method %q", r.Method)
+			}
+			if r.URL.Query().Get("filename") == "missing.safetensors" {
+				w.WriteHeader(404)
+				io.WriteString(w, `no metadata`)
+				return
+			}
+			if got := r.URL.Query().Get("filename"); got != "sub/x.safetensors" {
+				t.Errorf("metadata filename %q", got)
+			}
+			io.WriteString(w, `{"ss_base_model_version":"sdxl_base_v1-0","ss_tag_frequency":"{\"a\":1}","custom_number":42}`)
 		case "/api/object_info/KSampler":
 			io.WriteString(w, `{"KSampler": {"input": {}}}`)
 		case "/api/object_info/Nope":
@@ -687,6 +700,13 @@ func TestSmallCalls(t *testing.T) {
 	}
 	if m, err := c.Models(ctx, "loras"); err != nil || m == nil || len(m) != 0 {
 		t.Errorf("models %v %v", m, err)
+	}
+	if m, err := c.ModelMetadata(ctx, "loras", "sub/x.safetensors"); err != nil || m["ss_base_model_version"] != "sdxl_base_v1-0" || m["ss_tag_frequency"] != `{"a":1}` || m["custom_number"] != "42" {
+		t.Errorf("metadata %v %v", m, err)
+	}
+	var metadataHTTPError *HTTPError
+	if _, err := c.ModelMetadata(ctx, "loras", "missing.safetensors"); !errors.As(err, &metadataHTTPError) || metadataHTTPError.StatusCode != 404 {
+		t.Errorf("metadata 404 %v", err)
 	}
 	if o, err := c.ObjectInfoFor(ctx, "KSampler"); err != nil || o == nil {
 		t.Errorf("object info %v", err)
