@@ -25,11 +25,12 @@ path, query and body the client sends.
 
 ### Integration tests
 
-CI also runs the `integration` tests against a real ComfyUI on CPU. To run them yourself, start ComfyUI with the
-test node and point the tests at it:
+CI also runs the `integration` tests against a real ComfyUI on CPU. To run them yourself, copy the test node and the
+test model file into ComfyUI, start it and point the tests at it:
 
 ```sh
 cp testdata/comfyui/noodlewok_sleep.py /path/to/ComfyUI/custom_nodes/
+cp testdata/comfyui/noodlewok_meta.safetensors /path/to/ComfyUI/models/loras/
 python main.py --cpu --listen 127.0.0.1 --port 8188   # in the ComfyUI folder
 COMFYUI_URL=http://127.0.0.1:8188 go test -tags integration -race -count=1 -run Integration ./...
 ```

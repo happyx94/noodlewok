@@ -117,7 +117,7 @@ Core calls go to the `/api` paths (`/api/prompt`, `/api/queue` and so on), which
 | `UploadImage`, `UploadMask` | `/api/upload/image`, `/api/upload/mask` |
 | `ObjectInfo`, `ObjectInfoFor` | `/api/object_info` |
 | `SystemStats` | `/api/system_stats` |
-| `ModelFolders`, `Models`, `Embeddings` | `/api/models`, `/api/embeddings` |
+| `ModelFolders`, `Models`, `ModelMetadata`, `Embeddings` | `/api/models`, `/api/view_metadata`, `/api/embeddings` |
 | `Free` | `POST /api/free` |
 | `Jobs`, `Job`, `CancelJob`, `CancelJobs` | `/api/jobs` |
 | `UserFiles`, `ReadUserFile`, `WriteUserFile`, `MoveUserFile`, `DeleteUserFile` | `/api/userdata` |

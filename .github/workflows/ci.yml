@@ -81,6 +81,7 @@ jobs:
         working-directory: comfyui
         run: |
           cp ../testdata/comfyui/noodlewok_sleep.py custom_nodes/
+          cp ../testdata/comfyui/noodlewok_meta.safetensors models/loras/
           nohup python main.py --cpu --listen 127.0.0.1 --port 8188 > ../comfyui.log 2>&1 &
           for i in $(seq 1 120); do
             if curl -fsS http://127.0.0.1:8188/api/system_stats > /dev/null; then echo "up after ${i}s"; exit 0; fi
@@ -119,6 +120,7 @@ jobs:
           grep -q -- "--- PASS: TestIntegrationCancelPrompt/old_calls" it.log
           grep -q -- "--- PASS: TestIntegrationUserData" it.log
           grep -q -- "--- PASS: TestIntegrationSettings" it.log
+          grep -q -- "--- PASS: TestIntegrationModelMetadata" it.log
       - name: No unprefixed routes used
         run: |
           if grep -n "without the /api prefix" comfyui.log; then echo "the client called a deprecated unprefixed route"; exit 1; fi

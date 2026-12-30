@@ -444,6 +444,33 @@ func (c *Client) Models(ctx context.Context, folder string) ([]string, error) {
 	return c.stringList(ctx, []string{"models", folder})
 }
 
+// ModelMetadata returns the __metadata__ block of a .safetensors model file, such as the training details stored
+// in a LoRA. filename may include a subfolder, like "sdxl/style.safetensors". Values are normally strings; any
+// other value is returned as JSON text, as the server encoded it. The server answers 404, as an *HTTPError, for a
+// missing file, a name that doesn't end in .safetensors, or a file without metadata.
+func (c *Client) ModelMetadata(ctx context.Context, folder, filename string) (map[string]string, error) {
+	q := url.Values{}
+	q.Set("filename", filename)
+	data, err := c.do(ctx, http.MethodGet, []string{"view_metadata", folder}, q, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	o := obj(data)
+	if o == nil {
+		return nil, unexpected("/view_metadata response is not a JSON object")
+	}
+	out := make(map[string]string, len(o))
+	for key, raw := range o {
+		var value string
+		if len(raw) > 0 && raw[0] == '"' && json.Unmarshal(raw, &value) == nil {
+			out[key] = value
+		} else {
+			out[key] = string(raw)
+		}
+	}
+	return out, nil
+}
+
 // Embeddings lists embedding names.
 func (c *Client) Embeddings(ctx context.Context) ([]string, error) {
 	return c.stringList(ctx, []string{"embeddings"})
