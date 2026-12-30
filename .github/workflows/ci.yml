@@ -26,6 +26,10 @@ jobs:
           go-version: stable
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -test -tags integration ./...
+      - name: staticcheck
+        run: |
+          go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+          go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -tags integration ./...
 
   test:
     name: Go ${{ matrix.go }}

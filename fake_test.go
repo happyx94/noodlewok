@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 )
 
 // fakeComfy is a small stand-in for a ComfyUI server: queue, history and a websocket per client id.
@@ -374,16 +373,4 @@ func (s *fakeSock) readLoop() {
 func historyJSON(status string, outputs string) string {
 	completed := status == "success"
 	return fmt.Sprintf(`{"prompt": [], "outputs": %s, "status": {"status_str": %q, "completed": %v, "messages": []}}`, outputs, status, completed)
-}
-
-func waitFor(t *testing.T, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("condition not met")
 }

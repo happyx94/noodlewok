@@ -72,10 +72,8 @@ func (e *userFileError) Error() string { return e.kind.Error() + " (" + e.http.M
 
 func (e *userFileError) Unwrap() []error { return []error{e.kind, e.http} }
 
-func userError(code int, body []byte) error { return userErrorStatus(code, "", body) }
-
-// userErrorStatus is userError with the response's status line, used when the body is empty: ComfyUI puts some
-// messages, such as "Invalid filename", only in the reason phrase.
+// userErrorStatus turns a user data error response into an *HTTPError. The status line is used when the body is
+// empty: ComfyUI puts some messages, such as "Invalid filename", only in the reason phrase.
 func userErrorStatus(code int, status string, body []byte) error {
 	err := &HTTPError{}
 	if e, ok := httpError(code, body).(*HTTPError); ok {

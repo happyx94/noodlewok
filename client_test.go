@@ -566,8 +566,7 @@ func TestHeadersAndRedirects(t *testing.T) {
 	}
 	other := httptest.NewServer(echo("other"))
 	defer other.Close()
-	var main *httptest.Server
-	main = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	main := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/cross/"):
 			http.Redirect(w, r, other.URL+"/echo", http.StatusFound)
