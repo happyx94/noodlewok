@@ -1,9 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-30)
 
 - Added `Client.ModelMetadata`, which reads the metadata block of a `.safetensors` model file through
-  `/api/view_metadata`.
+  `/api/view_metadata`. Thanks @JuanWithJunJie (#3).
 
 ## 0.5.1 (2026-12-30)
 
